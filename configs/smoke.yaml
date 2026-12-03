@@ -26,6 +26,10 @@ train:
   sampler: {scheme: uniform, every: 20}
   batch: {interior: 1024, boundary: 128, initial: 128, periodic: 64}
   log_every: 5
+  # KEEP includes the scheduled quasi-Newton phase; `--set train.schedule=[]` gives the v2.0
+  # KEEP (docs/verification/keep_baseline_smoke.md)
+  schedule:
+    - {at_cu: 120, optimizer: {name: lbfgs, history_size: 50, max_iter: 5}}
 
 budget:
   warmup_cu: 60

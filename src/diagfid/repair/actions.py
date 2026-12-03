@@ -22,10 +22,12 @@ def action_config(overrides: dict | None = None) -> dict:
 def legal_actions(trainer: Trainer, cfg: dict | None = None) -> list[str]:
     cfg = action_config(cfg)
     out = ["KEEP"]
-    if len(trainer.loss_term_names()) >= 2 and trainer.w_cfg.get("scheme") != cfg["BALANCE"][
-            "weighting"]["scheme"]:
+    # a quasi-Newton phase has frozen points and loss weights; re-opening them breaks its objective
+    if (len(trainer.loss_term_names()) >= 2 and not trainer.weighting.frozen
+            and trainer.w_cfg.get("scheme") != cfg["BALANCE"]["weighting"]["scheme"]):
         out.append("BALANCE")
-    if trainer.s_cfg.get("scheme") != cfg["SAMPLE"]["sampler"]["scheme"]:
+    if not trainer.frozen_points and trainer.s_cfg.get("scheme") != cfg["SAMPLE"]["sampler"][
+            "scheme"]:
         out.append("SAMPLE")
     if trainer.opt_cfg.get("name") != cfg["OPT"]["optimizer"]["name"]:
         out.append("OPT")
@@ -50,9 +52,7 @@ def apply_action(trainer: Trainer, action: str, cfg: dict | None = None,
     elif action == "SAMPLE":
         trainer.set_sampler(cfg["SAMPLE"]["sampler"])
     elif action == "OPT":
-        trainer.set_optimizer(cfg["OPT"]["optimizer"])
-        trainer.freeze_points()
-        trainer.weighting.frozen = True
+        trainer.switch_optimizer(cfg["OPT"]["optimizer"])
     elif action == "CAUSAL":
         trainer.set_causal(cfg["CAUSAL"]["causal"])
     elif action == "REPRESENT":

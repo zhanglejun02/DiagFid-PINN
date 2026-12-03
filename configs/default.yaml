@@ -30,6 +30,11 @@ train:
   sampler: {scheme: uniform, every: 100}
   batch: {interior: 8192, boundary: 1024, initial: 1024, periodic: 512}
   log_every: 50
+  # Competitive pipelines end with a quasi-Newton phase (PINNpipe: SOAP -> SSBroyden), so KEEP
+  # includes it. The switch is keyed to absolute CU (60% of the total budget); fix it on the
+  # pilot. OPT then means "switch now, at the decision point".
+  schedule:
+    - {at_cu: 12000, optimizer: {name: lbfgs, history_size: 50, max_iter: 5}}
 
 # Calibrate on the pilot (decision node 1) and freeze before the hidden evaluation.
 budget:

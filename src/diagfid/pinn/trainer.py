@@ -5,6 +5,10 @@ on the standard batch with the base network. Extra work (per-term gradients for 
 residual evaluations for adaptive sampling, L-BFGS line-search evaluations, a larger network
 after REPRESENT) is charged in the same unit, so equal CU budgets are comparable across actions
 and do not depend on machine load. Wall-clock time is recorded alongside.
+
+``schedule`` lists pipeline events at absolute CU (e.g. the first-order -> quasi-Newton switch of
+a competitive pipeline). Events are keyed to consumed CU, never to the total budget, so a run
+truncated at any checkpoint still equals a shorter run.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ DEFAULT_TRAIN_CFG: dict = {
     "resample_bc_every": 100,
     "residual_cost_ratio": 0.5,
     "log_every": 50,
+    "schedule": [],
 }
 
 
@@ -75,6 +80,8 @@ class Trainer:
         self.history: list[dict] = []
         self.actions: list[str] = []
         self.last_terms: dict[str, float] = {}
+        self.schedule = sorted(self.cfg["schedule"], key=lambda e: e["at_cu"])
+        self.schedule_done = 0
 
     # ------------------------------------------------------------------ helpers
     def loss_term_names(self) -> list[str]:
@@ -141,8 +148,17 @@ class Trainer:
         return lambda X: self.problem.residual(self.model, X, create_graph=False)
 
     # ----------------------------------------------------------------- training
+    def _apply_schedule(self) -> None:
+        while (self.schedule_done < len(self.schedule)
+               and self.cu >= self.schedule[self.schedule_done]["at_cu"] - 1e-9):
+            ev = self.schedule[self.schedule_done]
+            if "optimizer" in ev and ev["optimizer"].get("name") != self.opt_cfg.get("name"):
+                self.switch_optimizer(ev["optimizer"])
+            self.schedule_done += 1
+
     def step(self) -> None:
         t0 = time.perf_counter()
+        self._apply_schedule()
         s = self.step_count
         cost = 0.0
         every = self.cfg["resample_bc_every"]
@@ -226,6 +242,16 @@ class Trainer:
         self.frozen_points = True
         self.set_sampler({"scheme": "fixed"})
 
+    def switch_optimizer(self, cfg: dict) -> None:
+        """Switch optimizer; a quasi-Newton phase needs a fixed objective, so points, loss
+        weights and causal weights are frozen at the switch."""
+        self.set_optimizer(cfg)
+        if cfg.get("name") == "lbfgs":
+            self.freeze_points()
+            self.weighting.frozen = True
+            if self.causal is not None:
+                self.causal.frozen = True
+
     def set_causal(self, cfg: dict) -> None:
         ti = self.problem.domain.time_index
         if ti is None:
@@ -234,6 +260,7 @@ class Trainer:
         self.causal_cfg = dict(cfg)
         self.causal = CausalWeights(cfg.get("n_chunks", 16), cfg.get("epsilon", 1.0), ti,
                                     d.lo[ti], d.hi[ti])
+        self.causal.frozen = self.opt_cfg.get("name") == "lbfgs"
 
     def add_branch(self, spec: dict) -> None:
         new = self.model.add_branch(spec)
@@ -265,7 +292,10 @@ class Trainer:
                 "X0": None if self.X0 is None else self.X0.cpu(),
             }),
             "causal_cfg": copy.deepcopy(self.causal_cfg),
+            "causal_state": (None if self.causal is None
+                             else copy.deepcopy(self.causal.state_dict())),
             "frozen_points": self.frozen_points,
+            "schedule_done": self.schedule_done,
             "step": self.step_count,
             "cu": self.cu,
             "wall": self.wall,
@@ -312,7 +342,11 @@ class Trainer:
         tr.causal, tr.causal_cfg = None, None
         if snap["causal_cfg"]:
             tr.set_causal(snap["causal_cfg"])
+            if snap.get("causal_state"):
+                tr.causal.load_state_dict(snap["causal_state"])
         tr.frozen_points = snap["frozen_points"]
+        tr.schedule = sorted(cfg.get("schedule", []), key=lambda e: e["at_cu"])
+        tr.schedule_done = snap.get("schedule_done", 0)
         tr.step_count, tr.cu, tr.wall = snap["step"], snap["cu"], snap["wall"]
         tr.history = copy.deepcopy(snap["history"])
         tr.actions = list(snap["actions"])

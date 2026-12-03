@@ -97,3 +97,28 @@ def test_every_legal_action_applies(family):
         assert tr.cu - cu0 >= 6
         assert all(math.isfinite(v) for v in tr.last_terms.values()), (a, tr.last_terms)
         assert tr.actions[-1] == a
+
+
+SWITCH = {"schedule": [{"at_cu": 10, "optimizer": {"name": "lbfgs", "max_iter": 3}}]}
+
+
+def test_scheduled_switch_is_keyed_to_consumed_cost():
+    problem = make_problem("allen_cahn1d", ALL["allen_cahn1d"])
+    tr = Trainer(problem, {**TINY, **SWITCH}, 0)
+    tr.train(6)
+    assert tr.opt_cfg["name"] == "adam"
+    assert set(legal_actions(tr)) >= {"BALANCE", "SAMPLE", "OPT"}
+    apply_action(tr, "CAUSAL")
+    snap = tr.snapshot()
+    tr.train(30)
+    assert tr.opt_cfg["name"] == "lbfgs" and tr.schedule_done == 1
+    assert tr.frozen_points and tr.weighting.frozen and tr.causal.frozen
+    # the quasi-Newton phase has a fixed objective, so sampling and balancing are closed
+    assert not {"BALANCE", "SAMPLE", "OPT"} & set(legal_actions(tr))
+    tr2 = Trainer.from_snapshot(problem, snap)
+    seen = {}
+    tr2.train(30, checkpoints=[12], on_checkpoint=lambda t, c: seen.setdefault(c, _params(t)))
+    assert torch.equal(_params(tr), _params(tr2))
+    short = Trainer.from_snapshot(problem, snap)
+    short.train(12)
+    assert torch.equal(seen[12], _params(short))

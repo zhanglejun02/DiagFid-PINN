@@ -25,6 +25,8 @@ train:
   weighting: {scheme: gradnorm, every: 10}
   batch: {interior: 512, boundary: 64, initial: 64, periodic: 32}
   log_every: 5
+  schedule:
+    - {at_cu: 40, optimizer: {name: lbfgs, history_size: 10, max_iter: 3}}
 budget:
   warmup_cu: 20
   mechanism_cu: 30

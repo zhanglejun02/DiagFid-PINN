@@ -22,10 +22,14 @@ train:
     depth: 4
     activation: tanh
     fourier: {n_features: 64, sigma: 1.0}
+    periodic_harmonics: 1
   optimizer: {name: soap, lr: 3.0e-3, decay_rate: 0.9, decay_steps: 2000}
   weighting: {scheme: gradnorm, every: 500, alpha: 0.9}
   sampler: {scheme: uniform, every: 100}
   batch: {interior: 8192, boundary: 1024, initial: 1024, periodic: 512}
+  log_every: 50
+  schedule:
+    - {at_cu: 12000, optimizer: {name: lbfgs, history_size: 50, max_iter: 5}}
 
 evolution:
   n_stages: 6
