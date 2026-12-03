@@ -376,16 +376,26 @@ def stage_calibrate(cfg: dict, store: Store, family: str = "burgers1d", steps: i
 
     params = sample_params(family, np.random.default_rng(0))
     problem = make_problem(family, params)
-    tr = Trainer(problem, {**cfg["train"], "weighting": {"scheme": "fixed"}}, 0)
+    tr = Trainer(problem, {**cfg["train"], "weighting": {"scheme": "fixed"}, "schedule": []}, 0)
+
+    def sync():
+        # CUDA kernels run asynchronously; timers are only meaningful after a sync
+        if str(tr.device).startswith("cuda"):
+            torch.cuda.synchronize()
+
     tr.train(3)
+    sync()
     t0 = time.perf_counter()
     tr.train(steps)
+    sync()
     sec_per_cu = (time.perf_counter() - t0) / steps
     n = tr.cfg["batch"]["interior"]
     X = problem.sample_interior(n, tr.gen, tr.dtype, tr.device)
+    sync()
     t0 = time.perf_counter()
     for _ in range(steps):
         problem.residual_and_value(tr.model, X, create_graph=False)
+    sync()
     ratio = (time.perf_counter() - t0) / steps / sec_per_cu
     out = {"family": family, "seconds_per_cu": sec_per_cu, "residual_cost_ratio": ratio,
            "device": str(tr.device), "dtype": str(tr.dtype), "torch": torch.__version__,
