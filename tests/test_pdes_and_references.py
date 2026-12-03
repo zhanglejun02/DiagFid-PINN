@@ -38,7 +38,8 @@ def test_exact_solutions_satisfy_pde_and_data(family, gen):
 @pytest.mark.parametrize("family", sorted(ALL))
 def test_loss_terms_are_finite(family, gen):
     pb = make_problem(family, ALL[family])
-    net = torch.nn.Sequential(torch.nn.Linear(pb.domain.dim, 8), torch.nn.Tanh(), torch.nn.Linear(8, 1))
+    net = torch.nn.Sequential(torch.nn.Linear(pb.domain.dim, 8), torch.nn.Tanh(),
+                              torch.nn.Linear(8, 1))
     batch = {
         "interior": pb.sample_interior(64, gen, torch.float64, "cpu"),
         "boundary": pb.sample_boundary(32, gen, torch.float64, "cpu"),
@@ -48,7 +49,8 @@ def test_loss_terms_are_finite(family, gen):
     terms, r = pb.loss_terms(lambda X: net(X).squeeze(-1), batch)
     assert r.shape == (64,)
     assert all(torch.isfinite(v) for v in terms.values())
-    expected = {"res"} | ({"bc"} if pb.dirichlet_dims else set()) | ({"per"} if pb.periodic_dims else set())
+    expected = {"res"} | ({"bc"} if pb.dirichlet_dims else set())
+    expected |= {"per"} if pb.periodic_dims else set()
     if pb.time_order >= 1:
         expected |= {"ic"}
     if pb.time_order == 2:

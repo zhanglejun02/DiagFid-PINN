@@ -124,7 +124,8 @@ class Branch(nn.Module):
         super().__init__()
         gen = torch.Generator().manual_seed(seed)
         self.ff = FourierFeatures(in_dim, spec["n_features"], spec["sigma"], seed + 1)
-        self.net = MLP(self.ff.out_dim, spec["width"], spec["depth"], spec.get("activation", "tanh"),
+        act = spec.get("activation", "tanh")
+        self.net = MLP(self.ff.out_dim, spec["width"], spec["depth"], act,
                        gen, zero_last=True)
 
     def forward(self, h):

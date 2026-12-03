@@ -9,7 +9,7 @@ from diagfid.utils.io import deep_update
 DEFAULT_ACTION_CFG: dict = {
     "BALANCE": {"weighting": {"scheme": "relobralo"}},
     "SAMPLE": {"sampler": {"scheme": "r3", "every": 100}},
-    "OPT": {"optimizer": {"name": "lbfgs", "history_size": 50, "max_iter": 1}},
+    "OPT": {"optimizer": {"name": "lbfgs", "history_size": 50, "max_iter": 5}},
     "CAUSAL": {"causal": {"n_chunks": 16, "epsilon": 1.0}},
     "REPRESENT": {"branch": {"n_features": 64, "sigma": 4.0, "width": 64, "depth": 2}},
 }

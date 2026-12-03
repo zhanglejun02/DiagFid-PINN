@@ -50,7 +50,8 @@ class FieldCache:
             raise RuntimeError("field cache is read-only (no model attached) and misses a cell")
         rs, vs = [], []
         for i in range(0, X.shape[0], _CHUNK):
-            r, v = self.problem.residual_and_value(self.model, X[i : i + _CHUNK], create_graph=False)
+            r, v = self.problem.residual_and_value(self.model, X[i : i + _CHUNK],
+                                                   create_graph=False)
             rs.append(r.detach())
             vs.append(v.detach())
         return torch.cat(rs), torch.cat(vs)

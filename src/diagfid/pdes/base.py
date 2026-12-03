@@ -97,7 +97,8 @@ class PDEProblem(ABC):
         return r, d["u"]
 
     @abstractmethod
-    def adjoint(self, zd: dict[str, torch.Tensor], v: torch.Tensor, X: torch.Tensor) -> torch.Tensor:
+    def adjoint(self, zd: dict[str, torch.Tensor], v: torch.Tensor,
+                X: torch.Tensor) -> torch.Tensor:
         """Formal adjoint of the operator linearised at ``v`` applied to a test function z.
 
         ``zd`` holds z and its derivatives (keys as in :func:`partials`). For linear problems

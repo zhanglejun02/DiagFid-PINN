@@ -1,0 +1,32 @@
+# The split and seed counts of proposal v2.0 (§7.1), kept for comparison with v2.1.
+# Same training setup as default.yaml.
+experiment: diagfid_v20_split
+out_dir: runs/diagfid_v20_split
+seed: 20261204
+
+tasks:
+  poisson2d: {dev: 6, promotion: 2, hidden: 4}
+  heat2d: {dev: 6, promotion: 2, hidden: 4}
+  burgers1d: {dev: 6, promotion: 2, hidden: 4}
+  allen_cahn1d: {dev: 6, promotion: 2, hidden: 4}
+  wave1d: {dev: 0, promotion: 0, hidden: 12}
+seeds: {dev: 3, promotion: 3, hidden: 5}
+dev_orders: [stratified, blocked, blocked_reverse]
+
+train:
+  dtype: float64
+  device: cuda
+  model:
+    arch: modified_mlp
+    width: 128
+    depth: 4
+    activation: tanh
+    fourier: {n_features: 64, sigma: 1.0}
+  optimizer: {name: soap, lr: 3.0e-3, decay_rate: 0.9, decay_steps: 2000}
+  weighting: {scheme: gradnorm, every: 500, alpha: 0.9}
+  sampler: {scheme: uniform, every: 100}
+  batch: {interior: 8192, boundary: 1024, initial: 1024, periodic: 512}
+
+evolution:
+  n_stages: 6
+  configs_per_stage: 4

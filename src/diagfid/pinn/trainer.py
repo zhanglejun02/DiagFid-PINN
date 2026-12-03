@@ -250,7 +250,8 @@ class Trainer:
             "seed": self.seed,
             "cfg": copy.deepcopy(self.cfg),
             "branch_specs": copy.deepcopy(self.model.branch_specs),
-            "model_state": {k: v.detach().cpu().clone() for k, v in self.model.state_dict().items()},
+            "model_state": {k: v.detach().cpu().clone()
+                            for k, v in self.model.state_dict().items()},
             "opt_cfg": dict(self.opt_cfg),
             "opt_start_step": self.opt_start_step,
             "optimizer_state": copy.deepcopy(self.optimizer.state_dict()),

@@ -18,7 +18,7 @@ def fixed_library(proj: str = "phys") -> Program:
     ms = [
         Measurement("m1", _mode("x", 1), proj, 1),
         Measurement("m2", _mode("x", 4), proj, 2),
-        Measurement("m3", _mode("x", 12), proj, 3),
+        Measurement("m3", _mode("x", 8), proj, 2),
         Measurement("m4", _mul(_mode("x", 2), _mode("y", 2)), proj, 2),
         Measurement("m5", _mul(_mode("x", 2), {"op": "twin", "c": 0.0, "w": 0.35}), proj, 2),
         Measurement("m6", _mul(_mode("x", 2), {"op": "twin", "c": 0.65, "w": 0.35}), proj, 2),

@@ -236,7 +236,8 @@ Measurement: {"id", "test": EXPR, "proj": "phys"|"plain", "level": 1|2|3}
 EXPR leaves (coordinates are normalised to [0,1]; missing dims act as constant 1):
   {"op":"const"}
   {"op":"mode","dim":"x"|"y"|"t","k":1..64,"phase":"sin"|"cos"}
-  {"op":"bump","c":{"x":cx,...}|"peak","w":{"x":wx,...}|w}   compact (1-s^2)^4 bump
+  {"op":"bump","c":{"x":cx,...}|"peak","w":{"x":wx,...}|w}   compact (1-s^2)^8 bump
+                                                            (half-width w >= 0.05)
   {"op":"twin","c":tc,"w":tw}                               time window (bump in t)
   {"op":"band","dim":"x"|"y","side":"lo"|"hi","w":w}         near-boundary band
 EXPR nodes: {"op":"add"|"mul","args":[E1,E2]}, {"op":"scale","s":s,"arg":E}; depth<=3

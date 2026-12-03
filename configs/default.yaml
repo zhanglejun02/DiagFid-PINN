@@ -1,0 +1,62 @@
+# Main design of proposal v2.1 (docs/proposal_v2.1.md). Run on A100/H100-class GPUs: the
+# float64 pipeline is roughly 30-60x slower on 24-48 GB consumer and workstation cards.
+experiment: diagfid_v21
+out_dir: runs/diagfid_v21
+seed: 20261204
+
+# More configurations, fewer seeds: configurations are the independent unit (§9.4).
+tasks:
+  poisson2d: {dev: 10, promotion: 3, hidden: 6}
+  heat2d: {dev: 10, promotion: 3, hidden: 6}
+  burgers1d: {dev: 10, promotion: 3, hidden: 6}
+  allen_cahn1d: {dev: 10, promotion: 3, hidden: 6}
+  wave1d: {dev: 0, promotion: 0, hidden: 12}
+seeds: {dev: 2, promotion: 2, hidden: 3}
+held_out_families: [wave1d]
+dev_orders: [stratified, blocked, blocked_reverse]
+
+train:
+  dtype: float64
+  device: cuda
+  model:
+    arch: modified_mlp
+    width: 128
+    depth: 4
+    activation: tanh
+    fourier: {n_features: 64, sigma: 1.0}
+    periodic_harmonics: 1
+  optimizer: {name: soap, lr: 3.0e-3, decay_rate: 0.9, decay_steps: 2000}
+  weighting: {scheme: gradnorm, every: 500, alpha: 0.9}
+  sampler: {scheme: uniform, every: 100}
+  batch: {interior: 8192, boundary: 1024, initial: 1024, periodic: 512}
+  log_every: 50
+
+# Calibrate on the pilot (decision node 1) and freeze before the hidden evaluation.
+budget:
+  warmup_cu: 3000
+  mechanism_cu: 17000
+  diag_cap_frac: 0.10
+  replicates: {configs_per_family: 2, n: 2}
+
+actions:
+  OPT: {optimizer: {name: lbfgs, history_size: 50, max_iter: 5}}
+
+diagnostics:
+  residual_cost_ratio: 0.5   # replace with the value from `diagfid calibrate`
+  fingerprint_configs: 12
+
+evolution:
+  proposers: [llm, mutation]
+  arms: [phys, plain]
+  n_stages: 10
+  configs_per_stage: 4
+  candidates_per_stage: 8
+  population: 4
+  promotion: {kind: bootstrap, min_prob: 0.9, min_effect: 0.0, tie_tol: 0.02}
+
+evaluation:
+  error_floor: 1.0e-10
+  tie_tol: 0.05            # replace with ~2x the label-noise SD measured on the pilot
+  trial_frac: 0.01
+  thresholds: {poisson2d: 1.0e-4, heat2d: 1.0e-4, burgers1d: 1.0e-3, allen_cahn1d: 1.0e-3,
+               wave1d: 1.0e-3}

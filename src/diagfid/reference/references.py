@@ -107,6 +107,19 @@ def _spectral(family: str, params: dict, grid: dict) -> GridReference:
     )
 
 
+def scoring_axes(family: str, params: dict, grid: dict | None = None) -> list[np.ndarray]:
+    """Coordinates of the scoring grid, known before (and without) computing reference values."""
+    g = {**DEFAULT_GRIDS[family], **(grid or {})}
+    if family == "poisson2d":
+        return [np.linspace(0, 1, g["nx"]), np.linspace(0, 1, g["ny"])]
+    if family == "heat2d":
+        return [np.linspace(0, 1, g["nx"]), np.linspace(0, 1, g["ny"]),
+                np.linspace(0, params["T"], g["nt"])]
+    if family == "wave1d":
+        return [np.linspace(0, 1, g["nx"]), np.linspace(0, params["T"], g["nt"])]
+    return [-1.0 + 2.0 * np.arange(g["nx"]) / g["nx"], np.linspace(0, params["T"], g["nt"])]
+
+
 def build_reference(family: str, params: dict, grid: dict | None = None) -> GridReference:
     g = {**DEFAULT_GRIDS[family], **(grid or {})}
     if family == "poisson2d":

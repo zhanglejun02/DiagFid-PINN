@@ -1,0 +1,61 @@
+# End-to-end CPU smoke test of the whole pipeline (minutes). The numbers it produces are
+# meaningless; it only checks that every stage runs and that the files fit together.
+experiment: smoke
+out_dir: runs/smoke
+seed: 7
+
+tasks:
+  poisson2d: {dev: 2, promotion: 1, hidden: 1}
+  heat2d: {dev: 2, promotion: 1, hidden: 1}
+  burgers1d: {dev: 2, promotion: 1, hidden: 1}
+  allen_cahn1d: {dev: 2, promotion: 1, hidden: 1}
+  wave1d: {dev: 0, promotion: 0, hidden: 2}
+seeds: {dev: 2, promotion: 1, hidden: 1}
+dev_orders: [stratified, blocked, blocked_reverse]
+
+param_space:
+  burgers1d: {nu: [0.01, 0.03]}
+  allen_cahn1d: {D: [0.001, 0.005]}
+
+train:
+  dtype: float64
+  device: cpu
+  model: {arch: mlp, width: 16, depth: 2, fourier: {n_features: 8, sigma: 1.0}}
+  optimizer: {name: adam, lr: 3.0e-3, decay_rate: 0.9, decay_steps: 200}
+  weighting: {scheme: gradnorm, every: 20}
+  sampler: {scheme: uniform, every: 20}
+  batch: {interior: 1024, boundary: 128, initial: 128, periodic: 64}
+  log_every: 5
+
+budget:
+  warmup_cu: 60
+  mechanism_cu: 120
+  diag_cap_frac: 0.25
+  checkpoints: [0.01, 0.05, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 1.0]
+  replicates: {configs_per_family: 1, n: 2}
+  probe: {interior: 256, boundary: 64, initial: 64, periodic: 32}
+
+diagnostics:
+  grid: {cells_per_dim: 4}
+  probe_n: 256
+  raw_field_n: 8
+  fingerprint_configs: 3
+
+reference:
+  grids:
+    poisson2d: {nx: 33, ny: 33}
+    heat2d: {nx: 17, ny: 17, nt: 9}
+    wave1d: {nx: 33, nt: 33}
+    burgers1d: {nx: 64, nt: 21, N: 1024, dt: 1.0e-4, check: false}
+    allen_cahn1d: {nx: 64, nt: 21, N: 512, dt: 1.0e-4, check: false}
+
+evolution:
+  proposers: [mutation]
+  arms: [phys, plain]
+  n_stages: 2
+  configs_per_stage: 4
+  candidates_per_stage: 4
+  population: 3
+
+evaluation:
+  n_boot: 500

@@ -1,4 +1,4 @@
-"""Interior collocation samplers: uniform resampling, R3 (Daw et al. 2023) and RAD (Wu et al. 2023)."""
+"""Interior collocation samplers: uniform, R3 (Daw et al. 2023) and RAD (Wu et al. 2023)."""
 
 from __future__ import annotations
 
