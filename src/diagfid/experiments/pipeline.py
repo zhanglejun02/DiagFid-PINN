@@ -358,13 +358,20 @@ def stage_evolve(cfg: dict, store: Store, arms=None, proposers=None, orders=None
                     status[tag] = "skipped: LLM not configured (DIAGFID_LLM_API_KEY/MODEL)"
                     log.warning("skip %s: LLM not configured", tag)
                     continue
-                t0 = time.time()
+                t0, runs0 = time.time(), ev.n_program_runs
                 evolve(ev, dev, plan["dev_orders"][order], promo, fixed_library(arm), prop,
                        base_keys, EvolutionConfig.from_dict(ecfg_d),
                        store.root / "evolution" / f"{arm}_{kind}" / order)
                 llm_log = getattr(getattr(prop, "client", None), "log", [])
-                status[tag] = {"seconds": time.time() - t0, "llm_calls": len(llm_log),
-                               "llm_uncached": sum(not x["cached"] for x in llm_log)}
+                fresh = [x for x in llm_log if not x["cached"]]
+                status[tag] = {
+                    "seconds": time.time() - t0, "llm_calls": len(llm_log),
+                    "llm_uncached": len(fresh),
+                    "llm_prompt_tokens": sum(x["usage"].get("prompt_tokens", 0) for x in fresh),
+                    "llm_completion_tokens": sum(x["usage"].get("completion_tokens", 0)
+                                                 for x in fresh),
+                    "program_runs": ev.n_program_runs - runs0,
+                }
                 log.info("evolved %s in %.1fs", tag, time.time() - t0)
     store.save("evolution/status.json", status)
 
