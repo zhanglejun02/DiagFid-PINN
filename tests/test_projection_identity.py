@@ -122,11 +122,11 @@ def test_discrete_identity_has_truncation_floor():
     eps = 1e-4
 
     def v(X, Y):
-        return u(X, Y) + eps * np.sin(np.pi * X) * np.sin(np.pi * Y)
+        # a PINN-sized error along the solution's dominant mode, probed in that same direction
+        return u(X, Y) + eps * np.sin(4 * np.pi * X) * np.sin(3 * np.pi * Y)
 
-    rows = poisson_fd_projection(64, u, f, v, [(1, 1), (4, 3)])
-    for r in rows:
-        assert abs(r["estimate"] - r["truth_discrete"]) < 1e-9 * max(1.0, abs(r["estimate"]))
-    floor = max(abs(r["estimate"] - r["truth_continuous"]) / abs(r["truth_continuous"])
-                for r in rows)
-    assert floor > 0.1  # truncation error dominates a 1e-4 PINN-sized error at N = 64
+    (r,) = poisson_fd_projection(64, u, f, v, [(4, 3)])
+    assert abs(r["estimate"] - r["truth_discrete"]) < 1e-9 * max(1.0, abs(r["estimate"]))
+    assert abs(r["truth_continuous"]) > 0.5 * eps
+    floor = abs(r["estimate"] - r["truth_continuous"]) / abs(r["truth_continuous"])
+    assert floor > 1.0  # the grid's own O(h^2) error swamps a 1e-4 error at N = 64
