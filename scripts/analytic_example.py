@@ -22,6 +22,10 @@ def integrate(f, n_cells=64, nodes=16):
     return total
 
 
+def inner(f, g):
+    return integrate(lambda x: f(x) * g(x))
+
+
 def main(out: str | None = "docs/verification/analytic_example.md"):
     pi = np.pi
     cands = {
@@ -36,15 +40,11 @@ def main(out: str | None = "docs/verification/analytic_example.md"):
     lines = ["# §2.2 解析例子复核", "", "由 `python scripts/analytic_example.py` 生成。", "",
              "| 候选解 | 误差 L2 | 残差 L2 | d_z, z = sin(πx) | d_z, z = sin(10πx) | "
              "普通投影 cos(z, r), z = sin(10πx) |", "|---|---|---|---|---|---|"]
+    z10 = tests["z = sin(10 pi x)"][0]
     for name, (e, r) in cands.items():
-        err = np.sqrt(integrate(lambda x: e(x) ** 2))
-        res = np.sqrt(integrate(lambda x: r(x) ** 2))
-        ds = []
-        for z, Lz in tests.values():
-            ds.append(integrate(lambda x: z(x) * r(x)) / np.sqrt(integrate(lambda x: Lz(x) ** 2)))
-        z10 = tests["z = sin(10 pi x)"][0]
-        cos = integrate(lambda x: z10(x) * r(x)) / np.sqrt(
-            integrate(lambda x: z10(x) ** 2) * integrate(lambda x: r(x) ** 2))
+        err, res = np.sqrt(inner(e, e)), np.sqrt(inner(r, r))
+        ds = [inner(z, r) / np.sqrt(inner(Lz, Lz)) for z, Lz in tests.values()]
+        cos = inner(z10, r) / np.sqrt(inner(z10, z10) * inner(r, r))
         lines.append(f"| {name} | {err:.6f} | {res:.6f} | {ds[0]:.6f} | {ds[1]:.7f} | "
                      f"{cos:.3f} |")
     lines += ["", "proposal 表中的四个数值（0.035355、0.348943、0.007071、6.978864）正确。"

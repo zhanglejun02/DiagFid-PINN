@@ -258,13 +258,13 @@ class Trainer:
             "w_cfg": dict(self.w_cfg),
             "weighting_state": copy.deepcopy(self.weighting.state_dict()),
             "s_cfg": dict(self.s_cfg),
-            "sampler_state": self.sampler.state_dict(),
-            "bc_points": {
+            "sampler_state": copy.deepcopy(self.sampler.state_dict()),
+            "bc_points": copy.deepcopy({
                 "Xb": None if self.Xb is None else self.Xb.cpu(),
                 "Xp": [(d, a.cpu(), b.cpu()) for d, a, b in self.Xp],
                 "X0": None if self.X0 is None else self.X0.cpu(),
-            },
-            "causal_cfg": self.causal_cfg,
+            }),
+            "causal_cfg": copy.deepcopy(self.causal_cfg),
             "frozen_points": self.frozen_points,
             "step": self.step_count,
             "cu": self.cu,
@@ -277,7 +277,10 @@ class Trainer:
 
     @classmethod
     def from_snapshot(cls, problem: PDEProblem, snap: dict, device: str | None = None) -> Trainer:
-        cfg = copy.deepcopy(snap["cfg"])
+        # load_state_dict keeps tensors that already match dtype/device, so without a copy the
+        # restored optimizer would update the snapshot in place and corrupt later restores
+        snap = copy.deepcopy(snap)
+        cfg = snap["cfg"]
         if device is not None:
             cfg["device"] = device
         tr = cls.__new__(cls)

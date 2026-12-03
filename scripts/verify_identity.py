@@ -95,8 +95,8 @@ def main():
 
     md += ["## 1. 线性方程族：弱形式恒等式（ε = 1e-3，quadrature level 3）", "",
            "| 方程族 | 测量 | 估计值 d_z | 真值 ⟨q_z, e⟩ | 相对误差 |", "|---|---|---|---|---|"]
+    eps = 1e-3
     for fam, pb, u, phi, meas in linear_cases():
-        eps = 1e-3
         rows = identity_errors(pb, lambda X, u=u, phi=phi: u(X) + eps * phi(X),
                                lambda X, phi=phi: eps * phi(X), meas, level=3)
         data["linear"][fam] = rows

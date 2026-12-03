@@ -47,6 +47,19 @@ def test_snapshot_restore_is_deterministic(family):
     assert torch.equal(a, _params(tr2))
 
 
+def test_repeated_restores_share_one_start():
+    problem = make_problem("burgers1d", ALL["burgers1d"])
+    tr = _trainer("burgers1d")
+    tr.train(6)
+    snap = tr.snapshot()
+    runs = []
+    for _ in range(2):
+        t = Trainer.from_snapshot(problem, snap)
+        t.train(6)
+        runs.append(_params(t))
+    assert torch.equal(*runs)
+
+
 def test_checkpoint_equals_shorter_run():
     tr = _trainer("wave1d")
     snap = tr.snapshot()
