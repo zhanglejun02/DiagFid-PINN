@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# experiment outputs (snapshots, checkpoints, caches) live outside version control
+runs/
+data/cache/
+*.pt
+*.npz
+*.mat
+!tests/data/*.npz
