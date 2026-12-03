@@ -320,6 +320,9 @@ def pilot_checks(cfg, store: Store, plan, scores, public: list[Case]) -> dict:
     }
 
 
+PRIMARY_BASELINES = ("keep", "best_fixed_global")
+
+
 def summarize(result: dict, cfg: dict) -> dict:
     rows = result["rows"]
     methods = sorted({r["method"] for r in rows})
@@ -379,7 +382,14 @@ def summarize(result: dict, cfg: dict) -> dict:
     for k, v in comparisons.items():
         if v["deploy_log_err"]:
             v["deploy_log_err"]["p_holm"] = adj[k]
-    out = {"methods": summary, "main_method": main, "comparisons_vs_main": comparisons}
+    # pre-registered primary endpoint (proposal v2.1 §9.1): deployed log error against KEEP and
+    # the development-best fixed action on all hidden configurations, Holm within this pair
+    primary = {k: comparisons[k]["deploy_log_err"] for k in PRIMARY_BASELINES
+               if k in comparisons and comparisons[k]["deploy_log_err"]}
+    adj_primary = stats.holm({k: v["p"] for k, v in primary.items()})
+    primary = {k: {**v, "p_holm": adj_primary[k]} for k, v in primary.items()}
+    out = {"methods": summary, "main_method": main, "primary_endpoint": primary,
+           "comparisons_vs_main": comparisons}
     cells = {"fixed_plain": "fixed_plain", "fixed_phys": "fixed_phys",
              "evo_plain": "evolved_plain_llm" if "evolved_plain_llm" in summary
              else "evolved_plain_search", "evo_phys": main}

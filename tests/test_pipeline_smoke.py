@@ -79,6 +79,8 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     status = json.loads((out / "evolution" / "status.json").read_text())
     assert status["phys_llm/stratified"].startswith("skipped")
     assert summary["main_method"] == "evolved_phys_search"
+    assert set(summary["primary_endpoint"]) == {"keep", "best_fixed_global"}
+    assert all(0.0 <= d["p_holm"] <= 1.0 for d in summary["primary_endpoint"].values())
     assert (out / "report" / "report.md").exists()
     # resumable: a second run finds every stage complete
     assert main(["all", "--config", str(cfg), "--out", str(out)]) == 0

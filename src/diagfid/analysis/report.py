@@ -56,7 +56,19 @@ def write_report(store: Store, result: dict, summary: dict, cfg: dict) -> str:
             f"{_f(s['regret'])} | {_ci(s['regret_ci'])} | {_f(s.get('regret_in_family'))} | "
             f"{_f(s.get('regret_held_out'))} | {_f(s['deploy_log_err'])} | "
             f"{_f(s['success_rate'], 2)} | {_f(s['rmst_cu'], 0)} | {_f(100 * s['diag_frac'], 2)} |")
-    lines += ["", f"## Paired comparisons against `{summary['main_method']}`", "",
+    primary = summary.get("primary_endpoint") or {}
+    if primary:
+        lines += ["", f"## Primary endpoint: `{summary['main_method']}`, all hidden "
+                  "configurations", "",
+                  "Paired difference in deployed log10 error at equal total CU (negative = main "
+                  "method better). Seeds averaged within configurations; configuration-level "
+                  "bootstrap CI; sign-flip p-values, Holm-adjusted within this pair.", "",
+                  "| baseline | mean difference | 95% CI | p | p (Holm) | configs |",
+                  "|---|---|---|---|---|---|"]
+        for k, d in primary.items():
+            lines.append(f"| {k} | {_f(d['mean'])} | {_ci(d['ci'])} | {_f(d['p'])} | "
+                         f"{_f(d['p_holm'])} | {d['n_configs']} |")
+    lines += ["", f"## Secondary: paired comparisons against `{summary['main_method']}`", "",
               "Negative = main method better. Configuration-level bootstrap CI; sign-flip "
               "p-values with Holm correction over this family of comparisons.", "",
               "| baseline | d deploy log10 err | 95% CI | p | p (Holm) | d regret | 95% CI |",
