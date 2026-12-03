@@ -131,8 +131,9 @@ class PDEProblem(ABC):
 
     # ----------------------------------------------------------------- sampling
     def _uniform(self, n: int, gen: torch.Generator, dtype, device) -> torch.Tensor:
-        u = torch.rand(n, self.domain.dim, generator=gen, dtype=dtype, device=device)
-        return self.domain.from_unit(u)
+        # sampled on the CPU generator so runs are reproducible across devices
+        u = torch.rand(n, self.domain.dim, generator=gen, dtype=dtype)
+        return self.domain.from_unit(u).to(device)
 
     def sample_interior(self, n: int, gen: torch.Generator, dtype, device) -> torch.Tensor:
         return self._uniform(n, gen, dtype, device)
@@ -141,12 +142,12 @@ class PDEProblem(ABC):
         dims = self.dirichlet_dims
         if not dims or n == 0:
             return None
-        X = self._uniform(n, gen, dtype, device)
-        face = torch.randint(0, 2 * len(dims), (n,), generator=gen, device=device)
+        X = self._uniform(n, gen, dtype, "cpu")
+        face = torch.randint(0, 2 * len(dims), (n,), generator=gen)
         for j, d in enumerate(dims):
             X[face == 2 * j, d] = self.domain.lo[d]
             X[face == 2 * j + 1, d] = self.domain.hi[d]
-        return X
+        return X.to(device)
 
     def sample_periodic(
         self, n: int, gen: torch.Generator, dtype, device

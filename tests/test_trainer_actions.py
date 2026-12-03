@@ -1,0 +1,86 @@
+import math
+
+import pytest
+import torch
+from problems import ALL
+
+from diagfid.pdes import make_problem
+from diagfid.pinn.trainer import Trainer
+from diagfid.repair.actions import apply_action, legal_actions
+
+TINY = {
+    "model": {"width": 16, "depth": 2, "fourier": {"n_features": 8, "sigma": 1.0}},
+    "batch": {"interior": 128, "boundary": 32, "initial": 32, "periodic": 16},
+    "weighting": {"scheme": "gradnorm", "every": 5},
+    "log_every": 2,
+}
+
+
+def _trainer(family, seed=0):
+    return Trainer(make_problem(family, ALL[family]), TINY, seed)
+
+
+def _params(tr):
+    return torch.cat([p.detach().reshape(-1) for p in tr.model.parameters()])
+
+
+@pytest.mark.parametrize("family", sorted(ALL))
+def test_training_runs_and_charges_cost(family):
+    tr = _trainer(family)
+    tr.train(12)
+    assert tr.cu >= 12
+    assert tr.history and all(math.isfinite(h["loss"]) for h in tr.history)
+    # gradnorm with every=5 charges one extra gradient per loss term at steps 0, 5, 10
+    n_terms = len(tr.loss_term_names())
+    assert abs(tr.cu - (tr.step_count + n_terms * len(range(0, tr.step_count, 5)))) < 1e-9
+
+
+@pytest.mark.parametrize("family", ["burgers1d", "heat2d"])
+def test_snapshot_restore_is_deterministic(family):
+    tr = _trainer(family)
+    tr.train(8)
+    snap = tr.snapshot()
+    tr.train(8)
+    a = _params(tr)
+    tr2 = Trainer.from_snapshot(make_problem(family, ALL[family]), snap)
+    tr2.train(8)
+    assert torch.equal(a, _params(tr2))
+
+
+def test_checkpoint_equals_shorter_run():
+    tr = _trainer("wave1d")
+    snap = tr.snapshot()
+    seen = {}
+    tr.train(10, checkpoints=[5], on_checkpoint=lambda t, c: seen.setdefault(c, _params(t)))
+    short = Trainer.from_snapshot(make_problem("wave1d", ALL["wave1d"]), snap)
+    short.train(5)
+    assert torch.equal(seen[5], _params(short))
+
+
+def test_represent_preserves_function():
+    tr = _trainer("poisson2d")
+    tr.train(4)
+    X = tr.problem.sample_interior(64, tr.gen, torch.float64, "cpu")
+    before = tr.model(X).detach()
+    apply_action(tr, "REPRESENT")
+    assert torch.allclose(before, tr.model(X).detach(), atol=0, rtol=0)
+    assert tr.flops_ratio > 1.0
+    tr.train(4)
+
+
+@pytest.mark.parametrize("family", sorted(ALL))
+def test_every_legal_action_applies(family):
+    base = _trainer(family)
+    base.train(6)
+    snap = base.snapshot()
+    actions = legal_actions(base)
+    assert actions[0] == "KEEP"
+    assert ("CAUSAL" in actions) == make_problem(family, ALL[family]).time_dependent
+    for a in actions:
+        tr = Trainer.from_snapshot(make_problem(family, ALL[family]), snap)
+        apply_action(tr, a, continuation_seed=123)
+        cu0 = tr.cu
+        tr.train(6)
+        assert tr.cu - cu0 >= 6
+        assert all(math.isfinite(v) for v in tr.last_terms.values()), (a, tr.last_terms)
+        assert tr.actions[-1] == a
