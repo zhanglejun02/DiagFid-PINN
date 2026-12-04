@@ -46,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     import torch
 
     from diagfid.experiments import pipeline as P
-    from diagfid.experiments.config import load_config
+    from diagfid.experiments.config import load_config, require_compatible
     from diagfid.experiments.store import Store
 
     overrides = parse_overrides(args.set)
@@ -55,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config, overrides)
     torch.set_default_dtype(getattr(torch, cfg["train"].get("dtype", "float64")))
     store = Store(cfg["out_dir"])
+    require_compatible(cfg, store.root)
     todo = STAGES[:8] if args.stage == "all" else (args.stage,)
     for st in todo:
         if st == "plan":

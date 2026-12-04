@@ -20,6 +20,7 @@ from diagfid.diagnostics.quadrature import CellGrid
 from diagfid.diagnostics.raw_field import raw_field_features
 from diagfid.diagnostics.standard_logs import standard_features
 from diagfid.evolution.evaluator import Case
+from diagfid.experiments.config import config_fingerprint, require_compatible
 from diagfid.experiments.splits import cases, make_plan, shard
 from diagfid.experiments.store import Store
 from diagfid.pdes import make_problem
@@ -53,13 +54,18 @@ def device(cfg: dict) -> str:
 
 # ------------------------------------------------------------------------------------- plan
 def stage_plan(cfg: dict, store: Store) -> dict:
+    require_compatible(cfg, store.root)
     if store.exists("plan.json"):
         plan = store.plan()
-        log.info("plan exists (%d configurations)", len(plan["configs"]))
+        log.info("plan exists (%d configurations), config fingerprint %s",
+                 len(plan["configs"]), plan.get("config_fingerprint", "legacy"))
         return plan
     plan = make_plan(cfg)
-    store.save("plan.json", plan)
+    plan["config_fingerprint"] = config_fingerprint(cfg)
+    # Write the fingerprint before the plan so a crash cannot leave a plan that the next
+    # launch is unable to check.
     store.dump_config(cfg)
+    store.save("plan.json", plan)
     log.info("planned %d configurations, %d cases", len(plan["configs"]), len(cases(plan)))
     return plan
 
@@ -142,14 +148,20 @@ def stage_menu(cfg: dict, store: Store, shard_spec: str | None = None) -> None:
             cu0, wall0, step0 = tr.cu, tr.wall, tr.step_count
             records, preds = [], []
 
-            def on_ckpt(t: Trainer, c: float, _r=records, _p=preds, cu0=cu0, wall0=wall0,
-                        step0=step0, P=P, probe=probe):
+            def record(t: Trainer, consumed: float, _r=records, _p=preds, wall0=wall0,
+                       step0=step0, P=P, probe=probe):
+                if _r and abs(_r[-1]["cu"] - consumed) <= 1e-9:
+                    return
                 _p.append(predict(t.model, P))
-                _r.append({"frac": c / mech, "cu": t.cu - cu0, "wall": t.wall - wall0,
+                _r.append({"frac": consumed / mech, "cu": consumed, "wall": t.wall - wall0,
                            "steps": t.step_count - step0, "train_terms": dict(t.last_terms),
                            "probe_terms": probe_losses(t, probe)})
 
-            tr.train(mech, checkpoints=[f * mech for f in fracs], on_checkpoint=on_ckpt)
+            # cu 0 is the decision-time state. A budget smaller than one step still has a legal
+            # state, and deployment that spends its whole continuation on diagnostics reads it.
+            record(tr, 0.0)
+            tr.train(mech, checkpoints=[f * mech for f in fracs], on_checkpoint=record)
+            record(tr, tr.cu - cu0)
             meta = {"case_id": cid, "action": action, "rep": rep, "records": records,
                     "flops_ratio": tr.flops_ratio, "seconds": time.time() - t0}
             store.save_menu(cid, action, rep, meta, np.stack(preds))
@@ -263,14 +275,33 @@ def clean_err(e) -> float:
     return MAX_ERR if e is None or not np.isfinite(e) else min(float(e), MAX_ERR)
 
 
-def label(scores_case: dict, action: str, floor: float, frac: float = 1.0) -> float:
+def index_within_budget(traj: dict, budget_cu: float) -> int | None:
+    """Last saved state whose actual consumed CU is within the budget.
+
+    Nominal checkpoint fractions are not used. A state recorded when a step jumped past a
+    requested fraction stays ineligible for every budget below its real CU.
+    """
+    if "cu" not in traj:
+        raise KeyError("trajectory has no actual cu; refusing to select by nominal fraction")
+    cu = np.asarray(traj["cu"], float)
+    ok = np.flatnonzero(cu <= float(budget_cu) + 1e-9)
+    if len(ok) == 0:
+        return None
+    return int(ok[-1])
+
+
+def label(scores_case: dict, action: str, floor: float, budget_cu: float) -> float:
     reps = scores_case.get(action)
     if not reps:
         return float("nan")
     vals = []
     for r in reps.values():
-        i = int(np.argmin(np.abs(np.array(r["frac"]) - frac)))
+        i = index_within_budget(r, budget_cu)
+        if i is None:
+            continue
         vals.append(np.log10(clean_err(r["err"][i]) + floor))
+    if not vals:
+        return float("nan")
     return float(np.mean(vals))
 
 
@@ -278,6 +309,7 @@ def build_cases(cfg: dict, store: Store, plan: dict, scores: dict, splits) -> li
     from diagfid import ACTIONS
 
     floor = cfg["evaluation"]["error_floor"]
+    budget_cu = cfg["budget"]["mechanism_cu"]
     out = []
     for case in cases(plan, splits):
         cid = case["case_id"]
@@ -287,7 +319,8 @@ def build_cases(cfg: dict, store: Store, plan: dict, scores: dict, splits) -> li
         out.append(Case(
             case_id=cid, config_id=case["config_id"], family=case["family"],
             split=case["split"], seed=case["seed"], base=nan_dict(info["std"]),
-            losses={a: label(scores[cid], a, floor) for a in ACTIONS if a in info["legal"]},
+            losses={a: label(scores[cid], a, floor, budget_cu) for a in ACTIONS
+                    if a in info["legal"]},
             extra={"std_cost": info["std_cost"], "params": case["params"]},
         ))
     return out

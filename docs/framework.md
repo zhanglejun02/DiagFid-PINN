@@ -133,6 +133,8 @@ diagfid report --config configs/default.yaml
 diagfid all --config configs/smoke.yaml --set "train.schedule=[]" --out runs/smoke_v20_keep
 ```
 
+同一个输出目录会核对配置指纹（去掉 `--out` 本身）。种子、预算、任务或成本系数变了，命令会退出并列出变了的项，不会沿用旧的 `plan.json`。实质修改配置时换一个新的 `--out`。
+
 ## 5. 关键配置项
 
 | 配置 | 含义 |
@@ -146,7 +148,8 @@ diagfid all --config configs/smoke.yaml --set "train.schedule=[]" --out runs/smo
 | `train.schedule` | 按绝对 CU 登记的管线事件，目前用于拟牛顿切换 |
 | `budget` | 预热与续训 CU、诊断上限比例、检查点、重复续训、探针点数 |
 | `actions` | 覆盖各修复动作的默认实现（`repair/actions.py` 的 `DEFAULT_ACTION_CFG`） |
-| `diagnostics` | 求积网格、扫描级别、残差点成本比（由 `calibrate` 给出）、原始场分辨率、指纹配置数 |
+| `diagnostics.residual_cost_ratio` | 唯一的诊断成本系数。投影、训练采样、探针、原始场和反应指纹都用它；`load_config` 会把它抄到训练器上。`diagfid calibrate` 给出目标机器上的值 |
+| `diagnostics` 的其余项 | 求积网格、扫描级别、原始场分辨率、指纹配置数 |
 | `evolution` | 提议器、投影臂、阶段数、每阶段配置数与候选数、种群大小、晋级规则 |
 | `evaluation` | 误差下限、并列容差、试跑比例、各族成功阈值、bootstrap 次数 |
 
@@ -189,10 +192,22 @@ ruff check src tests scripts
 | `scripts/compute_budget.py` | 续训次数与 CU 总量（可换算 GPU 小时） |
 | `scripts/pilot_stats.py` | 已完成运行的节点一统计表（[`verification/keep_baseline_smoke.md`](verification/keep_baseline_smoke.md)） |
 
-## 9. 已知限制
+## 9. 验收门槛
+
+`diagfid report` 的开头按 [`proposal_v2.1.md`](proposal_v2.1.md) §10.4 打印三条结论。规则在 `src/diagfid/experiments/gates.py`。
+
+| 门槛 | 在哪看 | 通过是什么 |
+|---|---|---|
+| 节点一 | 开发集 | 最优动作的误差中位数相对 KEEP 的 log10 差不低于并列容差，超过容差的案例不少于 30%，且没有动作在超过 70% 的案例上最优 |
+| 节点二 | 开发集分组交叉验证 | 固定物理测量的选择遗憾低于标准日志，95% 区间整体为负。这是“物理测量是否比普通日志多提供修复信息” |
+| 写论文 | 全部隐藏配置 | 主方法相对 KEEP 和开发集最强固定动作的部署误差都不超过对照的一半，两项 95% 区间整体为负，Holm p ≤ 0.05 |
+
+误差上限（8×8 对数误差摘要 + 岭回归）用同一套区间标准，但未通过只说明这种读法没看到收益，报告里会写明这个限度。节点一和节点二都通过之后，再跑完整的程序进化和隐藏评测。冒烟运行会打印这些句子，不要求通过。
+
+## 10. 已知限制
 
 - PyTorch 中没有成熟的 SSBroyden 实现，拟牛顿阶段用 L-BFGS（强 Wolfe 线搜索）代替。
-- 强管线的超参数（网络规模、学习率、切换时刻）、`residual_cost_ratio` 与每 CU 秒数需要在目标 GPU 上标定；当前 `default.yaml` 中的值是开发起点。
+- 强管线的超参数（网络规模、学习率、切换时刻）和每 CU 秒数需要在目标 GPU 上标定；`diagnostics.residual_cost_ratio` 的开发起点是 0.5，标定后只改这一处。
 - 尚未与 PINNpipe（JAX）在相同配置上做精度交叉核对；正式实验前应在每族至少一个配置上完成。
 - 原始场排序器使用固定特征化（规范网格上的对数残差与归一化解场图像）加正则化模型，没有学习型场编码器；数据量约为几十个配置，学习型编码器容易过拟合。
 - 语言模型提议器的解析、校验、带错误反馈的重试与缓存回放由 `tests/test_llm_proposer.py` 在本地模拟服务上测试；本仓库的测试不调用真实 API，真实模型的提议质量尚未验证。

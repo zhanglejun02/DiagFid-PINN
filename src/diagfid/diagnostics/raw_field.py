@@ -44,5 +44,6 @@ def raw_field_features(trainer: Trainer, n: int = 16) -> tuple[dict[str, float],
         for j in range(n):
             feats[f"raw_r_{i}_{j}"] = math.log10(float(rr[i, j]) + 1e-6)
             feats[f"raw_v_{i}_{j}"] = float(vv[i, j])
+    # residual_cost_ratio is the calibrated diagnostics coefficient, copied onto the trainer.
     cost = X.shape[0] / trainer.cfg["batch"]["interior"] * trainer.cfg["residual_cost_ratio"]
     return feats, cost * trainer.flops_ratio

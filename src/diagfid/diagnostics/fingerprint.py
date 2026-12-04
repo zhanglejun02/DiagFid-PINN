@@ -78,4 +78,7 @@ def fingerprint_features(trainer: Trainer, doses=(1e-3, 1e-2)) -> tuple[dict[str
                                                                                         1e-30))
                     else:
                         feats[key] = float("nan")
-    return feats, 0.5 * n_eval * trainer.flops_ratio
+    # One grouped-loss evaluation charges the calibrated residual-point coefficient, the same
+    # number projections, probes and adaptive sampling use (diagnostics.residual_cost_ratio).
+    ratio = float(trainer.cfg["residual_cost_ratio"])
+    return feats, ratio * n_eval * trainer.flops_ratio
