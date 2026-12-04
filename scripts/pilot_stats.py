@@ -24,6 +24,18 @@ def main(paths: list[str]) -> None:
               f"{pilot['frac_cases_beating_keep_by_tie_tol']:.0%} | "
               f"{'-' if noise is None else f'{noise:.3f}'} | "
               f"{'是' if pilot['dominant_action_warning'] else '否'} |")
+        gates = pilot.get("gates") or {}
+        if gates.get("node1"):
+            print()
+            print(gates["node1"]["sentence"])
+            node2 = gates.get("node2") or {}
+            if node2.get("h0"):
+                print(node2["h0"]["sentence"])
+            if node2.get("physics_vs_logs"):
+                print(node2["physics_vs_logs"]["sentence"])
+            if gates.get("continue_sentence"):
+                print(gates["continue_sentence"])
+            print()
 
 
 if __name__ == "__main__":

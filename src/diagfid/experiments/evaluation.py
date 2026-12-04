@@ -1,10 +1,10 @@
 """Hidden-set evaluation: mechanism regret at the fixed continuation budget, and deployment
 results at equal total budget obtained by truncating the full-menu trajectories.
 
-Truncation is exact because (i) diagnostics are read-only, (ii) learning-rate and other
-schedules depend only on the step count, and (iii) every action's continuation uses the same
-random stream; so a run stopped at checkpoint c equals a run given budget c (tested in
-tests/test_trainer_actions.py::test_checkpoint_equals_shorter_run).
+Truncation uses the last saved state whose actual consumed CU is within the remaining budget.
+Nominal checkpoint fractions are not a budget. A fresh run given budget B never keeps a step
+that would finish above B, and its parameters match the prefix of a longer run at the same
+consumed CU (tests/test_trainer_actions.py).
 """
 
 from __future__ import annotations
@@ -18,16 +18,18 @@ from diagfid.analysis import stats
 from diagfid.diagnostics.dsl import Program
 from diagfid.evolution.evaluator import Case, ProgramEvaluator, base_matrix, loss_matrix
 from diagfid.evolution.policy import DecisionListLearner
+from diagfid.experiments.gates import feature_gain, node1_gate, node2_gate, paper_gate
 from diagfid.experiments.methods import Method, method_registry
 from diagfid.experiments.pipeline import (
     STATIC_PROGRAMS,
     build_cases,
     clean_err,
     cost_model,
+    index_within_budget,
     model_loader,
 )
 from diagfid.experiments.store import Store
-from diagfid.heads.evaluation import regrets
+from diagfid.heads.evaluation import grouped_cv, regrets
 from diagfid.heads.models import BestFixed, KNNHead, PerFamilyBestFixed, RidgeHead, TreeHead
 
 log = logging.getLogger("diagfid")
@@ -103,21 +105,24 @@ def trajectory(scores: dict, cid: str, action: str) -> dict:
     return scores[cid][action]["0"]
 
 
-def error_at(traj: dict, budget_frac: float) -> float:
-    fr = np.array(traj["frac"])
-    ok = np.where(fr <= budget_frac + 1e-9)[0]
-    if len(ok) == 0:
+def error_at(traj: dict, budget_cu: float) -> float:
+    i = index_within_budget(traj, budget_cu)
+    if i is None:
         return float("nan")
-    return clean_err(traj["err"][ok[-1]])
+    return clean_err(traj["err"][i])
 
 
-def time_to_threshold(traj: dict, budget_frac: float, tau: float) -> tuple[float, int]:
-    fr = np.array(traj["frac"])
+def time_to_threshold(traj: dict, budget_cu: float, tau: float) -> tuple[float, int]:
+    """Actual continuation CU until the error is within ``tau``, censored at ``budget_cu``.
+
+    A state past the budget cannot count as a hit, even when its nominal fraction looks early.
+    """
+    cu = np.asarray(traj["cu"], float)
     err = np.array([clean_err(e) for e in traj["err"]])
-    hit = np.where((err <= tau) & (fr <= budget_frac + 1e-9))[0]
+    hit = np.flatnonzero((err <= tau) & (cu <= float(budget_cu) + 1e-9))
     if len(hit):
-        return float(fr[hit[0]]), 1
-    return float(budget_frac), 0
+        return float(cu[hit[0]]), 1
+    return float(budget_cu), 0
 
 
 def load_evolved(cfg: dict, store: Store) -> tuple[dict[str, Program], dict[str, str], dict]:
@@ -153,16 +158,22 @@ def choose(method: Method, bank: FeatureBank, train: list[Case], test: list[Case
         probe_cu = sum(p.values()) / cost_model(cfg).batch_points * cost_model(
             cfg).residual_cost_ratio
         choice, cost = np.zeros(n, int), np.zeros(n)
+        trial_cu = frac * mech
         for i, c in enumerate(test):
             vals = np.full(len(ACTIONS), np.inf)
+            spent = []
             for a in np.where(legal[i])[0]:
                 tr = trajectory(store_scores, c.case_id, ACTIONS[a])
-                j = int(np.argmin(np.abs(np.array(tr["frac"]) - frac)))
-                v = tr["probe"][j]
+                j = index_within_budget(tr, trial_cu if method.kind == "trial" else mech)
+                spent.append(0.0 if j is None else float(tr["cu"][j]))
+                v = None if j is None else tr["probe"][j]
                 vals[a] = np.inf if v is None or not np.isfinite(v) else v
             choice[i] = int(np.argmin(vals))
             k = int(legal[i].sum())
-            cost[i] = ((k - 1) * frac * mech + k * probe_cu) if method.kind == "trial" else 0.0
+            # Charge the continuation that was actually read. The pre-registered fraction is
+            # only an upper bound: a step that does not fit inside it contributes nothing.
+            used = max(spent) if spent else 0.0
+            cost[i] = ((k - 1) * used + k * probe_cu) if method.kind == "trial" else 0.0
         return choice, cost
     train_cases = train
     if method.train_prefix is not None:
@@ -205,15 +216,15 @@ def run_evaluation(cfg: dict, store: Store) -> dict:
         for i, c in enumerate(test):
             a = ACTIONS[int(choice[i])]
             tr = trajectory(scores, c.case_id, a)
-            allowed = max(0.0, (mech - cost[i]) / mech)
-            err = error_at(tr, allowed)
-            t_frac, hit = time_to_threshold(tr, allowed, taus.get(c.family, 1e-3))
+            allowed_cu = max(0.0, mech - cost[i])
+            err = error_at(tr, allowed_cu)
+            t_cu, hit = time_to_threshold(tr, allowed_cu, taus.get(c.family, 1e-3))
             rows.append({
                 "method": m.name, "case_id": c.case_id, "config_id": c.config_id,
                 "family": c.family, "group": "held_out" if c.family in held else "in_family",
                 "action": a, "regret": float(reg[i]), "diag_cu": float(cost[i]),
                 "deploy_log_err": float(np.log10(err + floor)),
-                "ttt_cu": warm + cost[i] + t_frac * mech, "reached": hit,
+                "ttt_cu": warm + cost[i] + t_cu, "reached": hit,
                 "deployable": m.deployable, "subset": m.subset,
             })
     result = {"rows": rows, "methods": [vars(m) for m in method_registry(notes)],
@@ -278,6 +289,92 @@ def path_sensitivity(cfg, store: Store, bank: FeatureBank, public, hidden) -> di
     return out
 
 
+def _columns(rows: list[dict], keys: list[str]) -> np.ndarray:
+    x = np.full((len(rows), len(keys)), np.nan)
+    for i, row in enumerate(rows):
+        for j, key in enumerate(keys):
+            value = row.get(key)
+            x[i, j] = np.nan if value is None else float(value)
+    return x
+
+
+def _cv_gain(make, x_new, x_base, losses, groups, families, n_boot: int) -> dict:
+    new = grouped_cv(make, x_new, losses, groups, families)
+    base = grouped_cv(make, x_base, losses, groups, families)
+    gain = feature_gain(new.regret, base.regret, groups, n_boot)
+    gain["new_regret"] = new.by_group_mean(groups)
+    gain["base_regret"] = base.by_group_mean(groups)
+    return gain
+
+
+def information_ceiling(cfg, store: Store, dev: list[Case]) -> dict:
+    """Development-set grouped CV for H0 and for fixed physics measurements versus logs.
+
+    The oracle block is the coarse warm-up error image written by ``error_field_features``
+    (an n by n log-RMS summary plus one scalar), not the error field itself. A negative
+    result on that summary does not show that error information has no value.
+    """
+    info = {
+        "available": False,
+        "representation": None,
+        "caveat": ("误差场 oracle 用的是预热时刻误差的粗网格对数摘要，预测头只有岭回归，"
+                   "树模型只作对照。这项检验没看到收益，只说明这种读法没看到收益；"
+                   "要否定“误差信息能降低修复遗憾”，还需要更细的误差表征和更强的预测头"
+                   "仍然没有收益。"),
+    }
+    if len({c.config_id for c in dev}) < 2:
+        info["reason"] = "开发集独立配置少于 2 个，做不了分组交叉验证"
+        return info
+    oracle = store.load("features/oracle.json") if store.exists("features/oracle.json") else {}
+    if any(c.case_id not in oracle for c in dev):
+        info["reason"] = "缺少预热误差摘要 features/oracle.json"
+        return info
+    base_keys = sorted({k for c in dev for k in c.base})
+    x_logs = _columns([c.base for c in dev], base_keys)
+    sample = oracle[dev[0].case_id]
+    grid = [int(k.split("_")[-2]) for k in sample if k.startswith("oracle_e_")]
+    n_grid = (max(grid) + 1) if grid else None
+    info["representation"] = (f"{n_grid}×{n_grid} 对数误差摘要加一个误差幅度"
+                              if n_grid else "误差摘要")
+    okeys = sorted({k for c in dev for k in oracle[c.case_id]})
+    x_oracle = np.hstack([x_logs, _columns([oracle[c.case_id] for c in dev], okeys)])
+    losses = loss_matrix(dev)
+    groups = np.array([c.config_id for c in dev])
+    families = np.array([c.family for c in dev])
+    n_boot = cfg["evaluation"]["n_boot"]
+    heads = {"ridge": RidgeHead, "trees": TreeHead}
+    info["h0_oracle_vs_logs"] = {name: _cv_gain(make, x_oracle, x_logs, losses, groups,
+                                                families, n_boot)
+                                 for name, make in heads.items()}
+    phys_rows, raw_rows = [], []
+    for c in dev:
+        rel = f"features/{c.case_id}.json"
+        if not store.exists(rel):
+            info["reason"] = f"缺少 {rel}，固定物理测量还不能和日志比较"
+            info["available"] = True
+            return info
+        saved = store.load(rel)
+        phys = (saved.get("fixed_phys") or {}).get("features")
+        raw = (saved.get("raw") or {}).get("features")
+        if not phys or not raw:
+            info["reason"] = f"{rel} 里没有 fixed_phys 或 raw"
+            info["available"] = True
+            return info
+        phys_rows.append(phys)
+        raw_rows.append(raw)
+    pkeys = sorted({k for row in phys_rows for k in row})
+    rkeys = sorted({k for row in raw_rows for k in row})
+    x_phys = np.hstack([x_logs, _columns(phys_rows, pkeys)])
+    x_raw = np.hstack([x_logs, _columns(raw_rows, rkeys)])
+    # The pre-registered head is ridge, the same head the logs and the oracle use.
+    info["physics_vs_logs"] = _cv_gain(RidgeHead, x_phys, x_logs, losses, groups, families,
+                                       n_boot)
+    info["physics_vs_raw"] = _cv_gain(RidgeHead, x_phys, x_raw, losses, groups, families, n_boot)
+    info["available"] = True
+    info["primary_head"] = "ridge"
+    return info
+
+
 def pilot_checks(cfg, store: Store, plan, scores, public: list[Case]) -> dict:
     """Decision node 1 (is there a decision gap?), label noise, and variance components."""
     dev = [c for c in public if c.split == "dev"]
@@ -291,11 +388,17 @@ def pilot_checks(cfg, store: Store, plan, scores, public: list[Case]) -> dict:
     best_fixed = int(np.argmin(bf.mean))
     noise = []
     floor = cfg["evaluation"]["error_floor"]
+    mech = cfg["budget"]["mechanism_cu"]
     for c in dev:
         for reps in scores.get(c.case_id, {}).values():
             if len(reps) >= 2:
-                vals = [np.log10(clean_err(r["err"][-1]) + floor) for r in reps.values()]
-                noise.append(float(np.std(vals, ddof=1)))
+                vals = []
+                for r in reps.values():
+                    i = index_within_budget(r, mech)
+                    if i is not None:
+                        vals.append(np.log10(clean_err(r["err"][i]) + floor))
+                if len(vals) >= 2:
+                    noise.append(float(np.std(vals, ddof=1)))
     groups = np.array([c.config_id for c in dev])
     reg_bf = L[:, best_fixed] - np.nanmin(L, axis=1)
     vc = stats.variance_components(reg_bf, groups)
@@ -304,7 +407,7 @@ def pilot_checks(cfg, store: Store, plan, scores, public: list[Case]) -> dict:
         for n_cfg, n_seed in [(6, 3), (10, 2), (12, 2), (20, 1)]:
             designs[f"{n_cfg}x{n_seed}"] = stats.ci_halfwidth(vc["between"], vc["within"], n_cfg,
                                                               n_seed)
-    return {
+    out = {
         "keep_gap_mean": float(np.mean(gap)),
         "keep_gap_quantiles": np.quantile(gap, [0.25, 0.5, 0.75, 0.9]).tolist(),
         "frac_cases_beating_keep_by_tie_tol": float(np.mean(gap > tie)),
@@ -318,6 +421,26 @@ def pilot_checks(cfg, store: Store, plan, scores, public: list[Case]) -> dict:
         "dominant_action_warning": bool(np.max(np.bincount(best, minlength=len(ACTIONS)))
                                         > 0.7 * len(best)),
     }
+    out["information"] = information_ceiling(cfg, store, dev)
+    out["gates"] = {
+        "node1": node1_gate(out, cfg["evaluation"]["tie_tol"]),
+        "node2": node2_gate(out["information"]),
+    }
+    n1 = out["gates"]["node1"]["pass"]
+    n2 = out["gates"]["node2"]["physics_vs_logs"]["pass"]
+    out["gates"]["continue_to_evolution"] = bool(n1 and n2)
+    if n1 and n2:
+        nxt = ("节点一和节点二都通过：动作收益可以区分，固定物理测量在开发集上的选择遗憾低于"
+               "标准日志。可以做完整的程序进化和隐藏评测。")
+    else:
+        missing = []
+        if not n1:
+            missing.append("节点一（动作收益还不能稳定区分）")
+        if not n2:
+            missing.append("节点二（固定物理测量还没有低于标准日志）")
+        nxt = "先不要做完整的程序进化。" + "、".join(missing) + "。"
+    out["gates"]["continue_sentence"] = nxt
+    return out
 
 
 PRIMARY_BASELINES = ("keep", "best_fixed_global")
@@ -389,7 +512,8 @@ def summarize(result: dict, cfg: dict) -> dict:
     adj_primary = stats.holm({k: v["p"] for k, v in primary.items()})
     primary = {k: {**v, "p_holm": adj_primary[k]} for k, v in primary.items()}
     out = {"methods": summary, "main_method": main, "primary_endpoint": primary,
-           "comparisons_vs_main": comparisons}
+           "comparisons_vs_main": comparisons,
+           "paper_gate": paper_gate(primary, main)}
     cells = {"fixed_plain": "fixed_plain", "fixed_phys": "fixed_phys",
              "evo_plain": "evolved_plain_llm" if "evolved_plain_llm" in summary
              else "evolved_plain_search", "evo_phys": main}

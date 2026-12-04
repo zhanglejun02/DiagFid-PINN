@@ -1,5 +1,6 @@
 import json
 
+import numpy as np
 import pytest
 
 from diagfid.cli import main
@@ -81,6 +82,24 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     assert summary["main_method"] == "evolved_phys_search"
     assert set(summary["primary_endpoint"]) == {"keep", "best_fixed_global"}
     assert all(0.0 <= d["p_holm"] <= 1.0 for d in summary["primary_endpoint"].values())
-    assert (out / "report" / "report.md").exists()
+    assert "paper_ready" in summary["paper_gate"]
+    assert "一半" in summary["paper_gate"]["rule"]
+    result = json.loads((out / "evaluation" / "results.json").read_text())
+    gates = result["pilot"]["gates"]
+    assert "sentence" in gates["node1"] and "sentence" in gates["node2"]["h0"]
+    assert "sentence" in gates["node2"]["physics_vs_logs"]
+    assert gates["node2"]["representation"].startswith("8×8")
+    report = (out / "report" / "report.md").read_text()
+    assert "验收" in report and gates["continue_sentence"] in report
+    scores = json.loads((out / "scores.json").read_text())
+    for case in scores.values():
+        for action in case.values():
+            for rep in action.values():
+                cu = rep["cu"]
+                assert cu[0] == 0
+                assert cu == sorted(cu)
+                assert cu[-1] <= 30 + 1e-9
+    sample = next((out / "menu").glob("*/*.npz"))
+    assert np.load(sample)["preds"].dtype == np.float64
     # resumable: a second run finds every stage complete
     assert main(["all", "--config", str(cfg), "--out", str(out)]) == 0

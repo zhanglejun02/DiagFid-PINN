@@ -28,7 +28,9 @@ def _params(tr):
 def test_training_runs_and_charges_cost(family):
     tr = _trainer(family)
     tr.train(12)
-    assert tr.cu >= 12
+    assert tr.cu <= 12 + 1e-9
+    nxt = tr._predict_step_cost()
+    assert nxt is None or tr.cu + nxt > 12 - 1e-9
     assert tr.history and all(math.isfinite(h["loss"]) for h in tr.history)
     # gradnorm with every=5 charges one extra gradient per loss term at steps 0, 5, 10
     n_terms = len(tr.loss_term_names())
@@ -61,13 +63,51 @@ def test_repeated_restores_share_one_start():
 
 
 def test_checkpoint_equals_shorter_run():
+    problem = make_problem("wave1d", ALL["wave1d"])
     tr = _trainer("wave1d")
     snap = tr.snapshot()
     seen = {}
     tr.train(10, checkpoints=[5], on_checkpoint=lambda t, c: seen.setdefault(c, _params(t)))
-    short = Trainer.from_snapshot(make_problem("wave1d", ALL["wave1d"]), snap)
-    short.train(5)
-    assert torch.equal(seen[5], _params(short))
+    assert tr.cu <= 10 + 1e-9
+    for consumed, params in seen.items():
+        assert 5 - 1e-9 <= consumed <= 10 + 1e-9
+        short = Trainer.from_snapshot(problem, snap)
+        short.train(consumed)
+        assert abs(short.cu - consumed) < 1e-9
+        assert torch.equal(params, _params(short))
+    full = Trainer.from_snapshot(problem, snap)
+    full.train(10)
+    assert abs(full.cu - tr.cu) < 1e-9
+    assert torch.equal(_params(full), _params(tr))
+
+
+def test_requested_budget_is_not_exceeded():
+    # Poisson has residual and boundary terms. GradNorm at step 0 charges one extra gradient
+    # per term, so the first step costs 3 CU. A request of 1 CU used to keep that step.
+    tr = _trainer("poisson2d")
+    first = tr._predict_step_cost()
+    assert first == 1 + len(tr.loss_term_names())
+    assert first > 1
+    tr.train(1)
+    assert tr.step_count == 0 and tr.cu == 0
+
+    tr = _trainer("poisson2d")
+    tr.train(10.8)
+    assert tr.cu <= 10.8 + 1e-9
+    assert tr.cu + tr._predict_step_cost() > 10.8
+
+
+def test_lbfgs_step_past_the_budget_is_rolled_back():
+    cfg = {**TINY, "optimizer": {"name": "lbfgs", "max_iter": 4, "history_size": 5},
+           "weighting": {"scheme": "fixed"}}
+    problem = make_problem("poisson2d", ALL["poisson2d"])
+    tr = Trainer(problem, cfg, 0)
+    before = _params(tr)
+    tr.train(0.5)
+    assert tr.cu <= 0.5 and tr.step_count == 0
+    assert torch.equal(before, _params(tr))
+    tr.train(8)
+    assert 0 < tr.cu <= 8 + 1e-9
 
 
 def test_represent_preserves_function():
@@ -92,9 +132,12 @@ def test_every_legal_action_applies(family):
     for a in actions:
         tr = Trainer.from_snapshot(make_problem(family, ALL[family]), snap)
         apply_action(tr, a, continuation_seed=123)
-        cu0 = tr.cu
-        tr.train(6)
-        assert tr.cu - cu0 >= 6
+        cu0, step0 = tr.cu, tr.step_count
+        # OPT's first L-BFGS step can cost more than a few CU; the budget has to fit that step
+        # or the trainer correctly refuses to take it.
+        tr.train(80)
+        assert step0 < tr.step_count
+        assert cu0 < tr.cu <= cu0 + 80 + 1e-9
         assert all(math.isfinite(v) for v in tr.last_terms.values()), (a, tr.last_terms)
         assert tr.actions[-1] == a
 
@@ -118,7 +161,11 @@ def test_scheduled_switch_is_keyed_to_consumed_cost():
     tr2 = Trainer.from_snapshot(problem, snap)
     seen = {}
     tr2.train(30, checkpoints=[12], on_checkpoint=lambda t, c: seen.setdefault(c, _params(t)))
+    assert tr.cu - snap["cu"] <= 30 + 1e-9 and tr2.cu - snap["cu"] <= 30 + 1e-9
     assert torch.equal(_params(tr), _params(tr2))
-    short = Trainer.from_snapshot(problem, snap)
-    short.train(12)
-    assert torch.equal(seen[12], _params(short))
+    for consumed, params in seen.items():
+        assert consumed <= 30 + 1e-9
+        short = Trainer.from_snapshot(problem, snap)
+        short.train(consumed)
+        assert abs((short.cu - snap["cu"]) - consumed) < 1e-9
+        assert torch.equal(params, _params(short))

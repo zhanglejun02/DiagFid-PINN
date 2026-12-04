@@ -20,11 +20,15 @@ class Sampler:
         self.every = int(cfg.get("every", cfg.get("resample_every", 0)))
         self.X = problem.sample_interior(self.n, gen, dtype, device)
 
+    def residual_points(self, step: int) -> int:
+        """Residual evaluations ``update`` will spend at this step, without touching the points."""
+        return 0
+
     def update(self, step: int, residual: ResidualFn) -> int:
         """Possibly refresh the points; returns the number of residual evaluations spent."""
         if self.every and step > 0 and step % self.every == 0:
             self.X = self.problem.sample_interior(self.n, self.gen, self.dtype, self.device)
-        return 0
+        return self.residual_points(step)
 
     def state_dict(self) -> dict:
         return {"scheme": self.scheme, "X": self.X.detach().cpu(), "every": self.every}
@@ -45,8 +49,13 @@ class R3Sampler(Sampler):
 
     scheme = "r3"
 
-    def update(self, step, residual):
+    def residual_points(self, step: int) -> int:
         if not (self.every and step > 0 and step % self.every == 0):
+            return 0
+        return self.n
+
+    def update(self, step, residual):
+        if self.residual_points(step) == 0:
             return 0
         r = residual(self.X).detach().abs()
         keep = self.X[r > r.mean()]
@@ -66,15 +75,21 @@ class RADSampler(Sampler):
         self.k, self.c = float(cfg.get("k", 1.0)), float(cfg.get("c", 1.0))
         self.pool = int(cfg.get("pool_factor", 4))
 
-    def update(self, step, residual):
+    def residual_points(self, step: int) -> int:
         if not (self.every and step > 0 and step % self.every == 0):
             return 0
-        cand = self.problem.sample_interior(self.pool * self.n, self.gen, self.dtype, self.device)
+        return self.pool * self.n
+
+    def update(self, step, residual):
+        n = self.residual_points(step)
+        if n == 0:
+            return 0
+        cand = self.problem.sample_interior(n, self.gen, self.dtype, self.device)
         r = residual(cand).detach().abs() ** self.k
         p = r / r.mean() + self.c
         idx = torch.multinomial((p / p.sum()).cpu(), self.n, replacement=False, generator=self.gen)
         self.X = cand[idx.to(cand.device)]
-        return cand.shape[0]
+        return n
 
 
 SAMPLERS = {c.scheme: c for c in (Sampler, FixedSampler, R3Sampler, RADSampler)}

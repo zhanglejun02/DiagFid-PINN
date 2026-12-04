@@ -23,6 +23,25 @@ def write_report(store: Store, result: dict, summary: dict, cfg: dict) -> str:
     b = result["budget"]
     lines += [f"Budget (CU): warm-up {b['warmup_cu']:.0f}, continuation {b['mechanism_cu']:.0f}, "
               f"total {b['total_cu']:.0f}, diagnostic cap {b['diag_cap_cu']:.0f}.", ""]
+    gate = (result.get("pilot") or {}).get("gates") or {}
+    paper = summary.get("paper_gate") or {}
+    if gate or paper:
+        lines += ["## 验收", ""]
+        if gate.get("node1"):
+            lines.append(f"- {gate['node1']['sentence']}")
+        node2 = gate.get("node2") or {}
+        if node2.get("h0"):
+            lines.append(f"- {node2['h0']['sentence']}")
+        if node2.get("physics_vs_logs"):
+            lines.append(f"- {node2['physics_vs_logs']['sentence']}")
+        if node2.get("physics_vs_raw"):
+            lines.append(f"- {node2['physics_vs_raw']['sentence']}")
+        if gate.get("continue_sentence"):
+            lines.append(f"- {gate['continue_sentence']}")
+        if paper.get("sentence"):
+            lines.append(f"- 规则：{paper['rule']}")
+            lines.append(f"- {paper['sentence']}")
+        lines.append("")
     p = result.get("pilot", {})
     if p:
         lines += ["## Pilot checks (development set)", "",

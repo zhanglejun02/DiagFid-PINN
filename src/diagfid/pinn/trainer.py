@@ -9,6 +9,10 @@ and do not depend on machine load. Wall-clock time is recorded alongside.
 ``schedule`` lists pipeline events at absolute CU (e.g. the first-order -> quasi-Newton switch of
 a competitive pipeline). Events are keyed to consumed CU, never to the total budget, so a run
 truncated at any checkpoint still equals a shorter run.
+
+``train`` never keeps a step whose cost would finish above the requested budget. A quasi-Newton
+step does not know its line-search count in advance; if that step lands past the budget it is
+rolled back. Checkpoints therefore always observe a state whose consumed CU is inside the budget.
 """
 
 from __future__ import annotations
@@ -206,21 +210,68 @@ class Trainer:
                 "weights": dict(self.weighting.weights), "lr": lr,
             })
 
+    def _optimizer_name_for_next_step(self) -> str:
+        """Optimizer ``step`` will run under, including a schedule event due at the current CU."""
+        name = self.opt_cfg.get("name")
+        i = self.schedule_done
+        while i < len(self.schedule) and self.cu >= self.schedule[i]["at_cu"] - 1e-9:
+            ev = self.schedule[i]
+            if "optimizer" in ev:
+                name = ev["optimizer"].get("name", name)
+            i += 1
+        return name
+
+    def _predict_step_cost(self) -> float | None:
+        """CU the next Adam-like step will add, or None when a line search makes it unknowable."""
+        if self._optimizer_name_for_next_step() == "lbfgs":
+            return None
+        cost = 1.0  # the parameter update itself
+        if not self.frozen_points:
+            pts = self.sampler.residual_points(self.step_count)
+            cost += pts / self.cfg["batch"]["interior"] * self.cfg["residual_cost_ratio"]
+        if self.weighting.due(self.step_count):
+            cost += len(self.loss_term_names())
+        return cost * self.flops_ratio
+
+    def _restore(self, snap: dict) -> None:
+        fresh = type(self).from_snapshot(self.problem, snap, self.device)
+        self.__dict__.clear()
+        self.__dict__.update(fresh.__dict__)
+
     def train(self, budget_cu: float, checkpoints: list[float] | None = None,
               on_checkpoint: Callable[[Trainer, float], None] | None = None) -> None:
-        """Train for ``budget_cu`` more cost units; call ``on_checkpoint`` when the consumed CU
-        (relative to the start of this call) first reaches each requested value."""
+        """Train until the next step would exceed ``budget_cu`` more cost units.
+
+        ``on_checkpoint`` receives the actual CU consumed since this call, for each requested
+        checkpoint that consumption has reached. The value is the state's real CU, not the
+        nominal request: a step that jumps from 9 to 12 while the budget is 30 notifies the
+        checkpoint at 10 with 12. A step that would finish above ``budget_cu`` is not kept, so
+        the trainer's own CU never ends past the budget.
+        """
         start = self.cu
-        pending = sorted(c for c in (checkpoints or []) if c <= budget_cu + 1e-9)
+        pending = sorted(c for c in (checkpoints or []) if 0 <= c <= budget_cu + 1e-9)
         while self.cu - start < budget_cu - 1e-9:
+            predicted = self._predict_step_cost()
+            if predicted is not None and self.cu + predicted - start > budget_cu + 1e-9:
+                break
+            snap = self.snapshot() if predicted is None else None
+            before = self.cu
             self.step()
-            while pending and self.cu - start >= pending[0] - 1e-9:
+            spent = self.cu - before
+            if predicted is not None and abs(spent - predicted) > 1e-6:
+                raise RuntimeError(f"predicted step cost {predicted}, measured {spent}")
+            if self.cu - start > budget_cu + 1e-9:
+                if snap is None:
+                    raise RuntimeError("a step with a known cost crossed the budget")
+                self._restore(snap)
+                break
+            consumed = self.cu - start
+            while pending and consumed >= pending[0] - 1e-9:
                 if on_checkpoint:
-                    on_checkpoint(self, pending[0])
+                    on_checkpoint(self, consumed)
                 pending.pop(0)
-        for c in pending:
-            if on_checkpoint:
-                on_checkpoint(self, c)
+        if self.cu - start > budget_cu + 1e-6:
+            raise RuntimeError(f"consumed {self.cu - start} CU, budget was {budget_cu}")
 
     # ------------------------------------------------------------ modifications
     def set_weighting(self, cfg: dict) -> None:

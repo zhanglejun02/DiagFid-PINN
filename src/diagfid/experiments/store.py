@@ -46,9 +46,20 @@ class Store:
         return base.with_suffix(".json"), base.with_suffix(".npz")
 
     def save_menu(self, case_id, action, rep, meta: dict, preds: np.ndarray) -> None:
+        """Persist predictions without downcasting.
+
+        A float64 field of size O(1) has float32 rounding near 1e-7, which is larger than the
+        solution errors this benchmark compares (1e-8 and below). Casting to float32 before
+        saving can reorder two candidates; casting back to float64 on load does not restore
+        the lost bits. Float32 training stays float32, which is the precision the run had.
+        """
         jp, npz = self.menu_paths(case_id, action, rep)
-        np.savez_compressed(npz.with_suffix(".tmp.npz"), preds=preds.astype(np.float32))
-        npz.with_suffix(".tmp.npz").replace(npz)
+        preds = np.ascontiguousarray(preds)
+        if preds.dtype not in (np.float32, np.float64):
+            preds = np.ascontiguousarray(preds, dtype=np.float64)
+        tmp = npz.with_suffix(".tmp.npz")
+        np.savez_compressed(tmp, preds=preds)
+        tmp.replace(npz)
         save_json(meta, jp)
 
     def menu_done(self, case_id, action, rep) -> bool:
