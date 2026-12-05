@@ -18,7 +18,7 @@ from diagfid.analysis import stats
 from diagfid.diagnostics.dsl import Program
 from diagfid.evolution.evaluator import Case, ProgramEvaluator, base_matrix, loss_matrix
 from diagfid.evolution.policy import DecisionListLearner
-from diagfid.experiments.gates import feature_gain, node1_gate, node2_gate, paper_gate
+from diagfid.experiments.gates import effect_target, feature_gain, node1_gate, node2_gate
 from diagfid.experiments.methods import Method, method_registry
 from diagfid.experiments.pipeline import (
     STATIC_PROGRAMS,
@@ -161,19 +161,21 @@ def choose(method: Method, bank: FeatureBank, train: list[Case], test: list[Case
         trial_cu = frac * mech
         for i, c in enumerate(test):
             vals = np.full(len(ACTIONS), np.inf)
-            spent = []
+            spent: dict[int, float] = {}
             for a in np.where(legal[i])[0]:
-                tr = trajectory(store_scores, c.case_id, ACTIONS[a])
-                j = index_within_budget(tr, trial_cu if method.kind == "trial" else mech)
-                spent.append(0.0 if j is None else float(tr["cu"][j]))
+                tr = trajectory(store_scores, c.case_id, ACTIONS[int(a)])
+                limit = trial_cu if method.kind == "trial" else mech
+                j = index_within_budget(tr, limit)
+                spent[int(a)] = 0.0 if j is None else float(tr["cu"][j])
                 v = None if j is None else tr["probe"][j]
                 vals[a] = np.inf if v is None or not np.isfinite(v) else v
             choice[i] = int(np.argmin(vals))
-            k = int(legal[i].sum())
-            # Charge the continuation that was actually read. The pre-registered fraction is
-            # only an upper bound: a step that does not fit inside it contributes nothing.
-            used = max(spent) if spent else 0.0
-            cost[i] = ((k - 1) * used + k * probe_cu) if method.kind == "trial" else 0.0
+            if method.kind == "trial":
+                # The chosen action's trial is a prefix of its continuation, so only the
+                # other actions are extra. Sum them; charging (n - 1) times the longest
+                # trial bills work that was not done.
+                extra = sum(v for a, v in spent.items() if a != choice[i])
+                cost[i] = extra + len(spent) * probe_cu
         return choice, cost
     train_cases = train
     if method.train_prefix is not None:
@@ -204,6 +206,16 @@ def run_evaluation(cfg: dict, store: Store) -> dict:
     floor = cfg["evaluation"]["error_floor"]
     held = set(plan["held_out_families"])
     fp_cfgs = set(plan["fingerprint_configs"])
+    pilot = pilot_checks(cfg, store, plan, scores, public)
+    if not hidden:
+        result = {"rows": [], "methods": [], "evolved_programs": {},
+                  "budget": {"warmup_cu": warm, "mechanism_cu": mech, "total_cu": total,
+                             "diag_cap_cu": b["diag_cap_cu"]},
+                  "forward_transfer": {}, "path_sensitivity": {}, "pilot": pilot,
+                  "hidden_cases": 0}
+        store.save("evaluation/results.json", result)
+        log.info("no hidden cases; wrote the development pilot only")
+        return result
     Lh = loss_matrix(hidden)
     rows = []
     for m in method_registry(notes):
@@ -233,7 +245,8 @@ def run_evaluation(cfg: dict, store: Store) -> dict:
                          "diag_cap_cu": b["diag_cap_cu"]}}
     result["forward_transfer"] = forward_transfer(cfg, bank, public, hidden, versions)
     result["path_sensitivity"] = path_sensitivity(cfg, store, bank, public, hidden)
-    result["pilot"] = pilot_checks(cfg, store, plan, scores, public)
+    result["pilot"] = pilot
+    result["hidden_cases"] = len(hidden)
     store.save("evaluation/results.json", result)
     log.info("evaluated %d methods on %d hidden cases", len({r['method'] for r in rows}),
              len(hidden))
@@ -513,7 +526,7 @@ def summarize(result: dict, cfg: dict) -> dict:
     primary = {k: {**v, "p_holm": adj_primary[k]} for k, v in primary.items()}
     out = {"methods": summary, "main_method": main, "primary_endpoint": primary,
            "comparisons_vs_main": comparisons,
-           "paper_gate": paper_gate(primary, main)}
+           "effect_target": effect_target(primary, main)}
     cells = {"fixed_plain": "fixed_plain", "fixed_phys": "fixed_phys",
              "evo_plain": "evolved_plain_llm" if "evolved_plain_llm" in summary
              else "evolved_plain_search", "evo_phys": main}
@@ -527,3 +540,22 @@ def summarize(result: dict, cfg: dict) -> dict:
                 [by["fixed_phys"][cid]["config_id"] for cid in common], n_boot)
         out["interaction_cells"] = cells
     return out
+
+
+def run_pilot(cfg: dict, store: Store) -> dict:
+    """Node 1 and node 2 from the development split alone. No hidden cases, no evolution."""
+    plan = store.plan()
+    if not store.exists("scores.json"):
+        raise RuntimeError("没有 scores.json。先导需要开发集的菜单评分。")
+    scores = store.load("scores.json")
+    dev = build_cases(cfg, store, plan, scores, ("dev",))
+    pilot = pilot_checks(cfg, store, plan, scores, dev)
+    if not pilot:
+        raise RuntimeError("开发集没有已评分的案例，无法做节点一和节点二。")
+    store.save("evaluation/pilot.json", pilot)
+    from diagfid.analysis.report import write_pilot
+
+    store.write_text("report/pilot.md", write_pilot(pilot, cfg))
+    log.info("pilot: node1=%s node2=%s", pilot["gates"]["node1"]["pass"],
+             pilot["gates"]["node2"]["physics_vs_logs"]["pass"])
+    return pilot

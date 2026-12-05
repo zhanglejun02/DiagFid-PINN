@@ -97,17 +97,45 @@ def test_requested_budget_is_not_exceeded():
     assert tr.cu + tr._predict_step_cost() > 10.8
 
 
-def test_lbfgs_step_past_the_budget_is_rolled_back():
+def _count_losses(tr):
+    calls = {"n": 0}
+    original = tr.losses
+
+    def wrapped(*args, **kwargs):
+        calls["n"] += 1
+        return original(*args, **kwargs)
+
+    tr.losses = wrapped
+    return calls
+
+
+def test_lbfgs_shortfall_keeps_spent_compute_and_stops_before_the_next_closure():
     cfg = {**TINY, "optimizer": {"name": "lbfgs", "max_iter": 4, "history_size": 5},
            "weighting": {"scheme": "fixed"}}
     problem = make_problem("poisson2d", ALL["poisson2d"])
+    # One closure costs 1 CU. A budget of 0.5 must not run it.
     tr = Trainer(problem, cfg, 0)
     before = _params(tr)
+    calls = _count_losses(tr)
     tr.train(0.5)
-    assert tr.cu <= 0.5 and tr.step_count == 0
+    assert calls["n"] == 0
+    assert tr.cu == 0 and tr.step_count == 0
     assert torch.equal(before, _params(tr))
+    # A budget of 1 used to run several closures and then roll the ledger back to 0.
+    # The closure that fits is charged; the next one is refused before it runs; the model
+    # returns to the pre-step state.
+    tr = Trainer(problem, cfg, 1)
+    before = _params(tr)
+    calls = _count_losses(tr)
+    tr.train(1.0)
+    assert calls["n"] >= 1
+    assert tr.cu == pytest.approx(calls["n"])
+    assert tr.cu <= 1.0 + 1e-9
+    assert tr.step_count == 0
+    assert torch.equal(before, _params(tr))
+    assert tr.wall > 0
     tr.train(8)
-    assert 0 < tr.cu <= 8 + 1e-9
+    assert tr.cu <= 1.0 + 8 + 1e-9
 
 
 def test_represent_preserves_function():

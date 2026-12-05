@@ -32,6 +32,10 @@ from diagfid.pinn.weighting import build_weighting
 from diagfid.utils.io import deep_update
 from diagfid.utils.seeding import derive_seed, torch_generator
 
+
+class BudgetShortfall(Exception):
+    """Raised before a loss or gradient evaluation the remaining CU cannot pay for."""
+
 DEFAULT_TRAIN_CFG: dict = {
     "dtype": "float64",
     "device": "cpu",
@@ -160,55 +164,78 @@ class Trainer:
                 self.switch_optimizer(ev["optimizer"])
             self.schedule_done += 1
 
-    def step(self) -> None:
+    def _can_pay(self, cost: float, ceiling: float | None) -> bool:
+        return ceiling is None or self.cu + cost <= ceiling + 1e-9
+
+    def step(self, ceiling: float | None = None) -> None:
+        """One optimizer step. Each loss or gradient evaluation is charged when it runs.
+
+        ``ceiling`` is an absolute CU limit. A closure that would pass it raises
+        ``BudgetShortfall`` before the evaluation, so the compute does not happen.
+        Evaluations that already ran stay on ``cu`` and ``wall`` even if the caller
+        then restores the model.
+        """
         t0 = time.perf_counter()
-        self._apply_schedule()
-        s = self.step_count
-        cost = 0.0
-        every = self.cfg["resample_bc_every"]
-        if not self.frozen_points and every and s > 0 and s % every == 0:
-            self._resample_boundary()
-        if not self.frozen_points:
-            pts = self.sampler.update(s, self.residual_fn())
-            cost += pts / self.cfg["batch"]["interior"] * self.cfg["residual_cost_ratio"]
-        grads = None
-        if self.weighting.due(s):
-            grads = self.grad_stats()
-            cost += len(grads)
-        lr = scheduled_lr(self.opt_cfg, s - self.opt_start_step)
-        if lr is not None:
-            for g in self.optimizer.param_groups:
-                g["lr"] = lr
-        n_eval = 0
-        terms_out: dict[str, float] = {}
+        try:
+            self._apply_schedule()
+            s = self.step_count
+            every = self.cfg["resample_bc_every"]
+            if not self.frozen_points and every and s > 0 and s % every == 0:
+                self._resample_boundary()
+            if not self.frozen_points:
+                pts = self.sampler.residual_points(s)
+                sample_cost = (pts / self.cfg["batch"]["interior"]
+                               * self.cfg["residual_cost_ratio"] * self.flops_ratio)
+                if not self._can_pay(sample_cost, ceiling):
+                    raise BudgetShortfall()
+                spent = self.sampler.update(s, self.residual_fn())
+                if spent != pts:
+                    raise RuntimeError(f"sampler spent {spent} points, predicted {pts}")
+                self.cu += sample_cost
+            grads = None
+            if self.weighting.due(s):
+                grad_cost = len(self.loss_term_names()) * self.flops_ratio
+                if not self._can_pay(grad_cost, ceiling):
+                    raise BudgetShortfall()
+                grads = self.grad_stats()
+                self.cu += grad_cost
+            lr = scheduled_lr(self.opt_cfg, s - self.opt_start_step)
+            if lr is not None:
+                for g in self.optimizer.param_groups:
+                    g["lr"] = lr
+            terms_out: dict[str, float] = {}
+            closure_cost = self.flops_ratio
 
-        def closure():
-            nonlocal n_eval, terms_out
-            self.optimizer.zero_grad(set_to_none=True)
-            terms = self.losses()
-            loss = self.total_loss(terms)
-            loss.backward()
-            n_eval += 1
-            terms_out = {k: float(v.detach()) for k, v in terms.items()}
-            return loss
+            def closure():
+                nonlocal terms_out
+                if not self._can_pay(closure_cost, ceiling):
+                    raise BudgetShortfall()
+                self.optimizer.zero_grad(set_to_none=True)
+                terms = self.losses()
+                loss = self.total_loss(terms)
+                loss.backward()
+                terms_out = {k: float(v.detach()) for k, v in terms.items()}
+                self.cu += closure_cost
+                return loss
 
-        if isinstance(self.optimizer, torch.optim.LBFGS):
-            self.optimizer.step(closure)
-        else:
-            closure()
-            self.optimizer.step()
-        cost += n_eval
-        self.weighting.update(s, terms_out, grads, self.gen)
-        self.last_terms = terms_out
-        self.cu += cost * self.flops_ratio
-        self.step_count += 1
-        self.wall += time.perf_counter() - t0
-        if s % self.cfg["log_every"] == 0:
-            self.history.append({
-                "step": s, "cu": self.cu, "wall": self.wall, "terms": terms_out,
-                "loss": sum(self.weighting.weights[t] * v for t, v in terms_out.items()),
-                "weights": dict(self.weighting.weights), "lr": lr,
-            })
+            if isinstance(self.optimizer, torch.optim.LBFGS):
+                self.optimizer.step(closure)
+            else:
+                closure()
+                self.optimizer.step()
+            self.weighting.update(s, terms_out, grads, self.gen)
+            self.last_terms = terms_out
+            self.step_count += 1
+            self.wall += time.perf_counter() - t0
+            t0 = time.perf_counter()
+            if s % self.cfg["log_every"] == 0:
+                self.history.append({
+                    "step": s, "cu": self.cu, "wall": self.wall, "terms": terms_out,
+                    "loss": sum(self.weighting.weights[t] * v for t, v in terms_out.items()),
+                    "weights": dict(self.weighting.weights), "lr": lr,
+                })
+        finally:
+            self.wall += time.perf_counter() - t0
 
     def _optimizer_name_for_next_step(self) -> str:
         """Optimizer ``step`` will run under, including a schedule event due at the current CU."""
@@ -240,38 +267,42 @@ class Trainer:
 
     def train(self, budget_cu: float, checkpoints: list[float] | None = None,
               on_checkpoint: Callable[[Trainer, float], None] | None = None) -> None:
-        """Train until the next step would exceed ``budget_cu`` more cost units.
+        """Train until another full step would exceed ``budget_cu`` more cost units.
 
-        ``on_checkpoint`` receives the actual CU consumed since this call, for each requested
-        checkpoint that consumption has reached. The value is the state's real CU, not the
-        nominal request: a step that jumps from 9 to 12 while the budget is 30 notifies the
-        checkpoint at 10 with 12. A step that would finish above ``budget_cu`` is not kept, so
-        the trainer's own CU never ends past the budget.
+        Adam-like steps have a known cost and are not started when they do not fit.
+        A quasi-Newton step checks the balance before every loss closure. Closures that
+        already ran stay on the CU and wall-clock ledgers if the model is restored; the
+        two are not the same record. ``on_checkpoint`` receives the CU consumed since this
+        call, which is the state's real spend rather than the nominal request.
         """
         start = self.cu
+        ceiling = start + budget_cu
         pending = sorted(c for c in (checkpoints or []) if 0 <= c <= budget_cu + 1e-9)
         while self.cu - start < budget_cu - 1e-9:
             predicted = self._predict_step_cost()
-            if predicted is not None and self.cu + predicted - start > budget_cu + 1e-9:
+            if predicted is not None and self.cu + predicted > ceiling + 1e-9:
                 break
             snap = self.snapshot() if predicted is None else None
             before = self.cu
-            self.step()
+            try:
+                self.step(None if predicted is not None else ceiling)
+            except BudgetShortfall:
+                spent_cu, spent_wall = self.cu, self.wall
+                if snap is None:
+                    raise RuntimeError("a step with a known cost stopped mid-evaluation") from None
+                self._restore(snap)
+                self.cu, self.wall = spent_cu, spent_wall
+                break
             spent = self.cu - before
             if predicted is not None and abs(spent - predicted) > 1e-6:
                 raise RuntimeError(f"predicted step cost {predicted}, measured {spent}")
-            if self.cu - start > budget_cu + 1e-9:
-                if snap is None:
-                    raise RuntimeError("a step with a known cost crossed the budget")
-                self._restore(snap)
-                break
+            if self.cu > ceiling + 1e-6:
+                raise RuntimeError(f"consumed {self.cu - start} CU, budget was {budget_cu}")
             consumed = self.cu - start
             while pending and consumed >= pending[0] - 1e-9:
                 if on_checkpoint:
                     on_checkpoint(self, consumed)
                 pending.pop(0)
-        if self.cu - start > budget_cu + 1e-6:
-            raise RuntimeError(f"consumed {self.cu - start} CU, budget was {budget_cu}")
 
     # ------------------------------------------------------------ modifications
     def set_weighting(self, cfg: dict) -> None:
