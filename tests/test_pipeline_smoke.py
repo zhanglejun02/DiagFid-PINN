@@ -82,15 +82,21 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     assert summary["main_method"] == "evolved_phys_search"
     assert set(summary["primary_endpoint"]) == {"keep", "best_fixed_global"}
     assert all(0.0 <= d["p_holm"] <= 1.0 for d in summary["primary_endpoint"].values())
-    assert "paper_ready" in summary["paper_gate"]
-    assert "一半" in summary["paper_gate"]["rule"]
+    assert "met" in summary["effect_target"]
+    assert "预注册效果目标" in summary["effect_target"]["rule"]
+    assert "不证明" in summary["effect_target"]["rule"]
     result = json.loads((out / "evaluation" / "results.json").read_text())
     gates = result["pilot"]["gates"]
     assert "sentence" in gates["node1"] and "sentence" in gates["node2"]["h0"]
     assert "sentence" in gates["node2"]["physics_vs_logs"]
     assert gates["node2"]["representation"].startswith("8×8")
     report = (out / "report" / "report.md").read_text()
-    assert "验收" in report and gates["continue_sentence"] in report
+    assert "先导与效果目标" in report and gates["continue_sentence"] in report
+    assert main(["pilot", "--config", str(cfg), "--out", str(out)]) == 0
+    pilot = json.loads((out / "evaluation" / "pilot.json").read_text())
+    assert pilot["gates"]["node1"]["sentence"]
+    assert pilot["gates"]["node2"]["physics_vs_logs"]["sentence"]
+    assert (out / "report" / "pilot.md").exists()
     scores = json.loads((out / "scores.json").read_text())
     for case in scores.values():
         for action in case.values():

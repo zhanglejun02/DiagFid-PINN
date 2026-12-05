@@ -7,14 +7,16 @@ from problems import ALL
 from diagfid.diagnostics.fingerprint import fingerprint_features
 from diagfid.diagnostics.raw_field import raw_field_features
 from diagfid.diagnostics.standard_logs import standard_features
+from diagfid.evolution.evaluator import Case
 from diagfid.experiments.config import (
     ConfigConflict,
     config_fingerprint,
     load_config,
     require_compatible,
 )
-from diagfid.experiments.evaluation import error_at, time_to_threshold
-from diagfid.experiments.gates import node1_gate, paper_gate
+from diagfid.experiments.evaluation import choose, error_at, run_evaluation, time_to_threshold
+from diagfid.experiments.gates import effect_target, node1_gate
+from diagfid.experiments.methods import Method
 from diagfid.experiments.pipeline import cost_model, index_within_budget, label, stage_plan
 from diagfid.experiments.store import Store
 from diagfid.pdes import make_problem
@@ -146,10 +148,51 @@ def test_acceptance_gates_use_a_factor_of_two_and_the_pilot_gap():
     half = {"mean": -np.log10(2), "ci": [-0.5, -0.1], "p": 0.01, "p_holm": 0.02,
             "n_configs": 18}
     short = {"mean": -0.05, "ci": [-0.1, -0.01], "p": 0.01, "p_holm": 0.02, "n_configs": 18}
-    ready = paper_gate({"keep": half, "best_fixed_global": half}, "diagfid")
-    assert ready["paper_ready"]
-    assert "可以按预注册主终点写论文" in ready["sentence"]
-    assert ready["comparisons"]["keep"]["error_ratio"] == pytest.approx(0.5)
-    not_ready = paper_gate({"keep": half, "best_fixed_global": short}, "diagfid")
-    assert not not_ready["paper_ready"]
-    assert "还不能" in not_ready["sentence"]
+    reached = effect_target({"keep": half, "best_fixed_global": half}, "diagfid")
+    assert reached["met"]
+    assert "预注册效果目标达到" in reached["sentence"]
+    assert "不证明" in reached["rule"]
+    assert reached["comparisons"]["keep"]["error_ratio"] == pytest.approx(0.5)
+    missed = effect_target({"keep": half, "best_fixed_global": short}, "diagfid")
+    assert not missed["met"]
+    assert "未达到" in missed["sentence"]
+
+
+def test_trial_charges_the_sum_of_the_unselected_actions():
+    # Three legal actions spend 2, 3 and 8 CU. The cheapest probe is the 8 CU action.
+    # Extra training cost is 2 + 3, not (3 - 1) * 8.
+    actions = ("KEEP", "BALANCE", "SAMPLE")
+    spent = {"KEEP": 2.0, "BALANCE": 3.0, "SAMPLE": 8.0}
+    probes = {"KEEP": 0.5, "BALANCE": 0.4, "SAMPLE": 0.1}
+    scores = {"c0": {a: {"0": {"cu": [0.0, spent[a]], "frac": [0.0, 1.0],
+                               "err": [1.0, 1.0], "probe": [1.0, probes[a]]}}
+                     for a in actions}}
+    case = Case("c0", "c0", "poisson2d", "dev", 0, {}, {a: 0.0 for a in actions}, {})
+    cfg = load_config(overrides={
+        "budget": {"mechanism_cu": 100, "probe": {"interior": 0, "boundary": 0,
+                                                  "initial": 0, "periodic": 0}},
+        "evaluation": {"trial_frac": 1.0},
+        "diagnostics": {"residual_cost_ratio": 0.5},
+    })
+    choice, cost = choose(Method("trial_select", "trial"), None, [], [case], scores, cfg)
+    assert choice.tolist() == [2]
+    assert cost.tolist() == pytest.approx([5.0])
+
+
+def test_evaluate_without_hidden_cases_writes_the_pilot_slot(tmp_path):
+    families = ["poisson2d", "heat2d", "burgers1d", "allen_cahn1d", "wave1d"]
+    cfg = load_config(overrides={
+        "out_dir": str(tmp_path),
+        "seed": 1,
+        "held_out_families": [],
+        "dev_orders": ["stratified"],
+        "tasks": {fam: {"dev": 2 if fam != "wave1d" else 0, "promotion": 0, "hidden": 0}
+                  for fam in families},
+    })
+    store = Store(tmp_path)
+    stage_plan(cfg, store)
+    store.save("scores.json", {})
+    result = run_evaluation(cfg, store)
+    assert result["rows"] == []
+    assert result["hidden_cases"] == 0
+    assert result["pilot"] == {}

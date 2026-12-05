@@ -71,9 +71,11 @@ def stage_plan(cfg: dict, store: Store) -> dict:
 
 
 # ----------------------------------------------------------------------------------- warmup
-def stage_warmup(cfg: dict, store: Store, shard_spec: str | None = None) -> None:
+def stage_warmup(cfg: dict, store: Store, shard_spec: str | None = None,
+                  splits: tuple[str, ...] | None = None) -> None:
     plan = store.plan()
-    for case in shard(cases(plan), shard_spec):
+    selected = cases(plan) if splits is None else cases(plan, splits)
+    for case in shard(selected, shard_spec):
         cid = case["case_id"]
         if store.exists(f"warmup/{cid}.json") and store.snapshot_path(cid).exists():
             continue
@@ -120,13 +122,15 @@ def predict(model, P: torch.Tensor, chunk: int = 32768) -> np.ndarray:
         return torch.cat([model(P[i:i + chunk]) for i in range(0, len(P), chunk)]).cpu().numpy()
 
 
-def stage_menu(cfg: dict, store: Store, shard_spec: str | None = None) -> None:
+def stage_menu(cfg: dict, store: Store, shard_spec: str | None = None,
+                splits: tuple[str, ...] | None = None) -> None:
     plan = store.plan()
     b = cfg["budget"]
     mech = b["mechanism_cu"]
     fracs = sorted(set(b["checkpoints"]) | {1.0})
     replicated = set(plan["replicated"])
-    for case in shard(cases(plan), shard_spec):
+    selected = cases(plan) if splits is None else cases(plan, splits)
+    for case in shard(selected, shard_spec):
         cid = case["case_id"]
         info = store.warmup_info(cid)
         n_rep = b["replicates"]["n"] if case["config_id"] in replicated else 1
@@ -170,15 +174,16 @@ def stage_menu(cfg: dict, store: Store, shard_spec: str | None = None) -> None:
 
 
 # ------------------------------------------------------------------------------------ score
-def stage_score(cfg: dict, store: Store) -> None:
+def stage_score(cfg: dict, store: Store, splits: tuple[str, ...] | None = None) -> None:
     """The only stage that touches reference solutions."""
     from diagfid.reference.references import load_or_build
 
     plan = store.plan()
     scores = store.load("scores.json") if store.exists("scores.json") else {}
     ref_info = store.load("refs/info.json") if store.exists("refs/info.json") else {}
-    oracle = {}
-    for c in plan["configs"]:
+    oracle = store.load("features/oracle.json") if store.exists("features/oracle.json") else {}
+    configs = [c for c in plan["configs"] if splits is None or c["split"] in splits]
+    for c in configs:
         fam, params = c["family"], c["params"]
         ref = load_or_build(fam, params, store.path("refs", f"{c['config_id']}.npz"),
                             cfg["reference"]["grids"].get(fam))
@@ -235,11 +240,13 @@ def error_field_features(cfg, store, case, ref, u_ref, ref_norm, n: int = 8) -> 
 
 
 # --------------------------------------------------------------------------------- features
-def stage_features(cfg: dict, store: Store, shard_spec: str | None = None) -> None:
+def stage_features(cfg: dict, store: Store, shard_spec: str | None = None,
+                   splits: tuple[str, ...] | None = None) -> None:
     plan = store.plan()
     fp = set(plan["fingerprint_configs"])
     cm = cost_model(cfg)
-    for case in shard(cases(plan), shard_spec):
+    selected = cases(plan) if splits is None else cases(plan, splits)
+    for case in shard(selected, shard_spec):
         cid = case["case_id"]
         if store.exists(f"features/{cid}.json"):
             continue
@@ -407,6 +414,20 @@ def stage_evolve(cfg: dict, store: Store, arms=None, proposers=None, orders=None
                 }
                 log.info("evolved %s in %.1fs", tag, time.time() - t0)
     store.save("evolution/status.json", status)
+
+
+# ------------------------------------------------------------------------------------- pilot
+def stage_pilot(cfg: dict, store: Store, shard_spec: str | None = None) -> dict:
+    """Development-set nodes 1 and 2. Hidden cases and program evolution are not run."""
+    from diagfid.experiments.evaluation import run_pilot
+
+    stage_plan(cfg, store)
+    dev = ("dev",)
+    stage_warmup(cfg, store, shard_spec, dev)
+    stage_menu(cfg, store, shard_spec, dev)
+    stage_score(cfg, store, dev)
+    stage_features(cfg, store, shard_spec, dev)
+    return run_pilot(cfg, store)
 
 
 # -------------------------------------------------------------------------------- calibrate

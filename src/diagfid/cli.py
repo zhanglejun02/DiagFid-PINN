@@ -7,8 +7,8 @@ import json
 import logging
 import sys
 
-STAGES = ("plan", "warmup", "menu", "score", "features", "evolve", "evaluate", "report",
-          "calibrate", "all")
+ALL_STAGES = ("plan", "warmup", "menu", "score", "features", "evolve", "evaluate", "report")
+STAGES = (*ALL_STAGES, "pilot", "calibrate", "all")
 
 
 def parse_overrides(items: list[str]) -> dict:
@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     torch.set_default_dtype(getattr(torch, cfg["train"].get("dtype", "float64")))
     store = Store(cfg["out_dir"])
     require_compatible(cfg, store.root)
-    todo = STAGES[:8] if args.stage == "all" else (args.stage,)
+    todo = ALL_STAGES if args.stage == "all" else (args.stage,)
     for st in todo:
         if st == "plan":
             P.stage_plan(cfg, store)
@@ -82,6 +82,11 @@ def main(argv: list[str] | None = None) -> int:
             summary = summarize(result, cfg)
             store.save("evaluation/summary.json", summary)
             print(write_report(store, result, summary, cfg))
+        elif st == "pilot":
+            from diagfid.analysis.report import write_pilot
+
+            pilot = P.stage_pilot(cfg, store, args.shard)
+            print(write_pilot(pilot, cfg))
         elif st == "calibrate":
             print(json.dumps(P.stage_calibrate(cfg, store), indent=1))
     return 0

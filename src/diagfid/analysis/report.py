@@ -8,6 +8,25 @@ from diagfid.analysis import stats
 from diagfid.experiments.store import Store
 
 
+def write_pilot(pilot: dict, cfg: dict) -> str:
+    """Development-set node 1 and node 2, without a hidden-set evaluation."""
+    lines = [f"# 开发集先导: {cfg['experiment']}", ""]
+    gate = pilot.get("gates") or {}
+    if gate.get("node1"):
+        lines.append(gate["node1"]["sentence"])
+        lines.append("")
+    node2 = gate.get("node2") or {}
+    for key in ("h0", "physics_vs_logs", "physics_vs_raw"):
+        block = node2.get(key) or {}
+        if block.get("sentence"):
+            lines.append(block["sentence"])
+            lines.append("")
+    if gate.get("continue_sentence"):
+        lines.append(gate["continue_sentence"])
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
 def _f(x, nd=3):
     if x is None or (isinstance(x, float) and not np.isfinite(x)):
         return "–"
@@ -24,9 +43,9 @@ def write_report(store: Store, result: dict, summary: dict, cfg: dict) -> str:
     lines += [f"Budget (CU): warm-up {b['warmup_cu']:.0f}, continuation {b['mechanism_cu']:.0f}, "
               f"total {b['total_cu']:.0f}, diagnostic cap {b['diag_cap_cu']:.0f}.", ""]
     gate = (result.get("pilot") or {}).get("gates") or {}
-    paper = summary.get("paper_gate") or {}
-    if gate or paper:
-        lines += ["## 验收", ""]
+    target = summary.get("effect_target") or {}
+    if gate or target:
+        lines += ["## 先导与效果目标", ""]
         if gate.get("node1"):
             lines.append(f"- {gate['node1']['sentence']}")
         node2 = gate.get("node2") or {}
@@ -38,9 +57,11 @@ def write_report(store: Store, result: dict, summary: dict, cfg: dict) -> str:
             lines.append(f"- {node2['physics_vs_raw']['sentence']}")
         if gate.get("continue_sentence"):
             lines.append(f"- {gate['continue_sentence']}")
-        if paper.get("sentence"):
-            lines.append(f"- 规则：{paper['rule']}")
-            lines.append(f"- {paper['sentence']}")
+        if target.get("sentence"):
+            lines.append(f"- 规则：{target['rule']}")
+            lines.append(f"- {target['sentence']}")
+            lines.append("- 方法贡献看次要比较里相对固定物理测量、强排序器和同预算数值搜索的增量，"
+                         "不由上面的效果目标代替。")
         lines.append("")
     p = result.get("pilot", {})
     if p:
