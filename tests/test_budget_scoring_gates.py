@@ -99,6 +99,12 @@ def test_resume_refuses_a_changed_seed_and_warmup(tmp_path):
     moved["out_dir"] = str(tmp_path / "elsewhere")
     assert config_fingerprint(moved) == config_fingerprint(first)
     require_compatible(first, tmp_path)
+    # the tie tolerance is fixed from the pilot noise after the menu exists
+    tuned = load_config(overrides={"out_dir": str(tmp_path), "seed": 1,
+                                   "budget": {"warmup_cu": 60},
+                                   "evaluation": {"tie_tol": 0.02}})
+    assert config_fingerprint(tuned) == config_fingerprint(first)
+    assert stage_plan(tuned, store)["configs"][0]["params"] == plan["configs"][0]["params"]
 
 
 def test_calibrated_cost_ratio_reaches_every_consumer():
