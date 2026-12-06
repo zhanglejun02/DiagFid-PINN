@@ -7,8 +7,10 @@ from pathlib import Path
 from diagfid.utils.io import deep_update, load_yaml, stable_hash
 
 # Output path is not part of the experiment. A resume that only spells the directory differently
-# is the same run; every other entry, including derived totals, is.
+# is the same run. Statistical thresholds are also excluded: they do not change the plan,
+# warm-up or menu, and the pilot is what measures the tie tolerance.
 _FINGERPRINT_IGNORE = ("out_dir",)
+_STATS_IGNORE = ("tie_tol", "n_boot")
 
 FINE_TAIL = [0.9, 0.95, 0.98, 0.99, 0.995, 0.998, 0.999, 0.9995, 1.0]
 
@@ -93,7 +95,11 @@ class ConfigConflict(RuntimeError):
 
 
 def comparable_config(cfg: dict) -> dict:
-    return {k: v for k, v in cfg.items() if k not in _FINGERPRINT_IGNORE}
+    out = {k: v for k, v in cfg.items() if k not in _FINGERPRINT_IGNORE}
+    evaluation = out.get("evaluation")
+    if isinstance(evaluation, dict):
+        out["evaluation"] = {k: v for k, v in evaluation.items() if k not in _STATS_IGNORE}
+    return out
 
 
 def config_fingerprint(cfg: dict) -> str:

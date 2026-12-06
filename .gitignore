@@ -12,6 +12,7 @@ dist/
 
 # experiment outputs (snapshots, checkpoints, caches) live outside version control
 runs/
+configs/generated/
 data/cache/
 *.pt
 *.npz
