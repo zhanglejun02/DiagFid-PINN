@@ -13,6 +13,7 @@
 | [`docs/framework.md`](docs/framework.md) | 实验框架说明：流程各阶段、代码结构、提案与代码的对应、配置项、接入语言模型、扩展方法 |
 | [`docs/verification/`](docs/verification/) | 框架搭建过程中的数值核查结果 |
 | [`paper/draft.md`](paper/draft.md) | 论文草稿。中心是 Learning What to Measure for PINN Repair。结果尚未填入 |
+| [`HANDOFF.md`](HANDOFF.md) | 正式 GPU 实验的操作顺序和验收条件 |
 
 ## 当前状态
 

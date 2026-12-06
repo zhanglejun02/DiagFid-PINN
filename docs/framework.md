@@ -110,6 +110,8 @@ diagfid all --config configs/smoke.yaml      # 结果在 runs/smoke/，报告在
 
 冒烟配置的网络、预算和集合都极小，数字没有意义，只用于检查整条流程能跑通。
 
+正式 GPU 实验的操作顺序、分片和验收条件在 [`HANDOFF.md`](../HANDOFF.md)。对应脚本是 `scripts/formal/run_calibrate.sh`、`run_pilot.sh`、`run_full.sh`。
+
 **正式实验（GPU）：**
 
 ```bash
