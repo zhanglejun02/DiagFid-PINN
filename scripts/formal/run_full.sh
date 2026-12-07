@@ -10,6 +10,7 @@ fi
 OUT="$(python -c 'import yaml,sys; print(yaml.safe_load(open(sys.argv[1]))["out_dir"])' "$CFG")"
 python scripts/formal/check_pilot.py "$OUT/evaluation/pilot.json"
 
+diagfid plan --config "$CFG"
 run_sharded warmup
 run_sharded menu
 diagfid score --config "$CFG"

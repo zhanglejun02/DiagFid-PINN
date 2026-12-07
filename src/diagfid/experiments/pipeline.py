@@ -208,7 +208,7 @@ def stage_score(cfg: dict, store: Store, splits: tuple[str, ...] | None = None) 
                     "probe": [sum(r["probe_terms"].values()) for r in meta["records"]],
                     "probe_res": [r["probe_terms"].get("res") for r in meta["records"]],
                 }
-            if store.snapshot_path(cid).exists():
+            if cid not in oracle and store.snapshot_path(cid).exists():
                 oracle[cid] = error_field_features(cfg, store, case, ref, u_ref, ref_norm)
     store.save("scores.json", scores)
     store.save("refs/info.json", ref_info)

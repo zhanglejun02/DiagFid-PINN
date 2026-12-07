@@ -32,9 +32,9 @@ python scripts/formal/check_infra.py --require-gpu
 
 标定写到 `runs/calibrate/`，不要写进实验目录。`prepare_config.py` 把测到的 `residual_cost_ratio` 写进 `configs/generated/diagfid_v21.yaml`。这个生成文件才是先导和完整实验共用的配置，不要手改 `default.yaml` 之后又用另一份配置续跑。
 
-`run_pilot.sh` 只跑开发集，不进化程序，不碰隐藏题。结果在配置里的 `out_dir`（默认 `runs/diagfid_v21/`）下的 `evaluation/pilot.json` 和 `report/pilot.md`。
+`run_pilot.sh` 只跑开发集，不进化程序，不碰隐藏题；开发集的预热、菜单和特征按可见 GPU 数自动分片并行。结果在配置里的 `out_dir`（默认 `runs/diagfid_v21/`）下的 `evaluation/pilot.json` 和 `report/pilot.md`。
 
-`run_full.sh` 会先读先导。先导未通过就退出，不启动隐藏集。通过之后按 `NGPU`（默认 4）分片跑预热、菜单和特征，再在一张卡上评分、进化、评估、写报告。GPU 编号不是 0 到 N-1 时，设置 `GPU_IDS=2,3,4,5`。
+`run_full.sh` 会先读先导。先导未通过就退出，不启动隐藏集。通过之后按可见 GPU 数（可用 `NGPU` 覆盖；GPU 编号不是 0 到 N-1 时设 `GPU_IDS=2,3,4,5`）分片续跑剩余的预热、菜单和特征，再在一张卡上评分、进化、评估、写报告。
 
 没有 `DIAGFID_LLM_MODEL` 和 API key 时，进化只跑数值搜索，主方法名是 `evolved_phys_search`。这仍然可以回答“学习测量是否优于固定观测”。完整的 `diagfid` 臂需要：
 
