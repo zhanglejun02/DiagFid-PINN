@@ -7,9 +7,66 @@ import numpy as np
 from diagfid.analysis import stats
 from diagfid.experiments.store import Store
 
+REP_LABELS = {
+    "logs": "标准日志 (`logs`)",
+    "raw": "原始场特征 (`raw`)",
+    "fixed_phys": "固定物理测量 (`fixed_phys`)",
+}
+
+
+def _render_feature_head_table(info: dict) -> list[str]:
+    matrix = (info or {}).get("feature_head_matrix")
+    if not matrix:
+        return []
+    primary = info.get("primary_head") or "ridge"
+    lines = [
+        f"## 开发集特征 × 预测头比较（分组交叉验证，当前主头：`{primary}`，不含隐藏集与留出族）",
+        "",
+        "| 特征表示 | 诊断成本 (CU) | Ridge 遗憾 [95% CI] | Ridge 部署 log10 误差 | "
+        "Trees 遗憾 [95% CI] | Trees 部署 log10 误差 | KNN 遗憾 [95% CI] | KNN 部署 log10 误差 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for rep in ("logs", "raw", "fixed_phys"):
+        row = matrix.get(rep) or {}
+        if not row:
+            continue
+        diag_cu = _f((row.get("ridge") or {}).get("diag_cu"), 2)
+        cols = [REP_LABELS.get(rep, rep), diag_cu]
+        for h in ("ridge", "trees", "knn"):
+            cell = row.get(h) or {}
+            cols.append(f"{_f(cell.get('regret'))} {_ci(cell.get('regret_ci'))}")
+            cols.append(_f(cell.get("deploy_log_err")))
+        lines.append("| " + " | ".join(cols) + " |")
+    lines.append("")
+    return lines
+
+
+def _render_baseline_audit(audit: dict | None) -> list[str]:
+    if not audit or not audit.get("by_family"):
+        return []
+    lines = [
+        "## 开发集基础管线与参考解核查（按方程族）",
+        "",
+        "| 方程族 | 配置数 | 预热误差几何平均 | KEEP 最终误差几何平均 | "
+        "最优动作误差几何平均 | 参考解最差相对误差 |",
+        "|---|---|---|---|---|---|",
+    ]
+    for fam, s in audit["by_family"].items():
+        ref_str = f"{s['max_ref_accuracy']:.2e}" if s.get("max_ref_accuracy") else "analytic"
+        lines.append(
+            f"| {fam} | {s['n_configs']} | {s['geomean_warmup_rel_l2']:.3e} | "
+            f"{s['geomean_keep_rel_l2']:.3e} | {s['geomean_best_rel_l2']:.3e} | {ref_str} |"
+        )
+    if audit.get("reference_floor_warnings"):
+        lines.append("")
+        lines.append("- **警告**：以下配置的最小 PINN 误差已接近参考解精度的 10 倍以内："
+                     + ", ".join(audit["reference_floor_warnings"]))
+    lines.append("")
+    return lines
+
 
 def write_pilot(pilot: dict, cfg: dict) -> str:
-    """Development-set node 1 and node 2, without a hidden-set evaluation."""
+    """Development-set node 1, node 2 and Feature x Head matrix, without hidden cases."""
     lines = [f"# 开发集先导: {cfg['experiment']}", ""]
     gate = pilot.get("gates") or {}
     if gate.get("node1"):
@@ -24,6 +81,106 @@ def write_pilot(pilot: dict, cfg: dict) -> str:
     if gate.get("continue_sentence"):
         lines.append(gate["continue_sentence"])
         lines.append("")
+    if pilot.get("label_noise_sd") is not None:
+        qs = pilot.get("label_noise_quantiles") or [None, None]
+        lines.append(
+            f"重复续训标签噪声 SD：RMS={_f(pilot['label_noise_sd'], 4)}，"
+            f"中位数={_f(qs[0], 4)}，90% 分位={_f(qs[1], 4)} "
+            f"（共 {pilot.get('n_replicated_runs', 0)} 组）。"
+        )
+        lines.append("")
+    lines.extend(_render_feature_head_table(pilot.get("information") or {}))
+    lines.extend(_render_baseline_audit(pilot.get("baseline_audit")))
+    return "\n".join(lines) + "\n"
+
+
+def write_evolve_pilot(ep: dict, cfg: dict) -> str:
+    """Public-data LLM preflight and short evolution comparison report."""
+    lines = [
+        f"# 公开集进化预检与短进化先导: {cfg['experiment']}",
+        "",
+        f"阶段数: {ep['n_stages']}（公开开发配置 {ep['n_dev_configs']} 个，"
+        f"晋级留出配置 {ep['n_promotion_configs']} 个），统一预测头: `{ep['head']}`。"
+        "隐藏配置与留出族未读取。",
+        "",
+        "## 1. 语言模型提议器预检",
+        "",
+    ]
+    pf = ep.get("preflight") or {}
+    if pf.get("llm_available"):
+        lines += [
+            f"- 模型标识: `{pf.get('llm_model')}`，提示词指纹: `{pf.get('prompt_sha256')}`",
+            f"- 调用统计: 共 {pf.get('llm_calls')} 次（新请求 {pf.get('llm_uncached')} 次，"
+            f"prompt tokens={pf.get('llm_prompt_tokens')}，"
+            f"completion tokens={pf.get('llm_completion_tokens')}）",
+            f"- 候选解析与去重: 有效候选 {pf.get('total_valid_candidates')} 个，"
+            f"去重后独立程序 {pf.get('unique_candidate_signatures')} 个"
+            f"（相对初始固定库发生结构修改的独立程序 {pf.get('unique_modified_signatures')} 个），"
+            f"被拒候选 {pf.get('rejected_count')} 个",
+            f"- 静态成本上限检查: 最大候选成本 {_f(pf.get('max_static_cost_cu'), 3)} CU "
+            f"≤ 上限 {_f(pf.get('diag_cap_cu'), 3)} CU -> "
+            f"{'通过' if pf.get('cost_cap_respected') else '未通过'}",
+            f"- 离线缓存回放核验: {'通过' if pf.get('cache_replay_ok') else '未通过'}",
+            f"- 程序演化状态: 候选中出现修改={pf.get('program_changed_in_candidates')}，"
+            f"晋级替换当前程序={pf.get('program_promoted')}",
+            f"- 预检结论: **{'通过' if pf.get('preflight_ok') else '未通过'}**",
+        ]
+    else:
+        lines.append(f"- 未启用或不可用: {pf.get('reason', 'unknown')}")
+    lines.append("")
+
+    for section_title, block_key in (
+        ("## 2. 晋级集合（独立公开留出）对比", "promotion_holdout"),
+        ("## 3. 公开集合分组交叉验证对比", "public_grouped_cv"),
+    ):
+        block = ep.get(block_key) or {}
+        if not block:
+            continue
+        lines += [
+            section_title,
+            "",
+            "| 方法 | 配置数 | 诊断成本 (CU) | 选择遗憾 | 95% CI | "
+            "计入诊断后部署 log10 误差 | 95% CI |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for m in ("fixed_phys", "evolved_phys_search", "diagfid"):
+            if m not in block:
+                continue
+            s = block[m]
+            lines.append(
+                f"| {m} | {s['n_configs']} | {_f(s['diag_cu'], 2)} | {_f(s['regret'])} | "
+                f"{_ci(s['regret_ci'])} | {_f(s['deploy_log_err'])} | "
+                f"{_ci(s['deploy_log_err_ci'])} |"
+            )
+        lines.append("")
+
+    claims = ep.get("claims") or {}
+    lines += ["## 4. 两项核心比较（配对差，负值表示前者更优）", ""]
+    lvf = claims.get("learning_vs_fixed") or {}
+    for label_txt, item in (
+        ("主张 A1：`diagfid` vs `fixed_phys`（LLM 学习测量相对固定测量）",
+         lvf.get("diagfid_vs_fixed_phys")),
+        ("主张 A2：`evolved_phys_search` vs `fixed_phys`（数值搜索测量相对固定测量）",
+         lvf.get("search_vs_fixed_phys")),
+        ("主张 B：`diagfid` vs `evolved_phys_search`（LLM 提议器相对同预算数值搜索）",
+         claims.get("llm_vs_search")),
+    ):
+        if not item:
+            lines.append(f"- {label_txt}: 未生成（对应臂未运行）")
+            continue
+        r, d = item["regret"], item["deploy_log_err"]
+        lines.append(
+            f"- {label_txt}: 遗憾差 {_f(r['mean'])} {_ci(r['ci'])} (p={_f(r['p'])})；"
+            f"部署对数误差差 {_f(d['mean'])} {_ci(d['ci'])} (p={_f(d['p'])})"
+        )
+    if claims.get("note"):
+        lines += ["", f"> {claims['note']}"]
+    diffs = ep.get("program_diffs") or {}
+    if diffs:
+        lines += ["", "## 5. 程序结构变化摘要", ""]
+        for k, d in diffs.items():
+            lines.append(f"- `{k}`: `{json.dumps(d, ensure_ascii=False)}`")
+    lines.append("")
     return "\n".join(lines) + "\n"
 
 
@@ -40,11 +197,14 @@ def _ci(ci, nd=3):
 def write_report(store: Store, result: dict, summary: dict, cfg: dict) -> str:
     lines = [f"# DiagFid-PINN report: {cfg['experiment']}", ""]
     b = result["budget"]
+    phead = summary.get("primary_head") or result.get("primary_head") or "ridge"
     lines += [f"Budget (CU): warm-up {b['warmup_cu']:.0f}, continuation {b['mechanism_cu']:.0f}, "
-              f"total {b['total_cu']:.0f}, diagnostic cap {b['diag_cap_cu']:.0f}.", ""]
+              f"total {b['total_cu']:.0f}, diagnostic cap {b['diag_cap_cu']:.0f}. "
+              f"Primary head: `{phead}`.", ""]
     gate = (result.get("pilot") or {}).get("gates") or {}
     target = summary.get("effect_target") or {}
-    if gate or target:
+    claims = summary.get("contribution_claims") or {}
+    if gate or target or claims:
         lines += ["## 先导与效果目标", ""]
         if gate.get("node1"):
             lines.append(f"- {gate['node1']['sentence']}")
@@ -62,6 +222,8 @@ def write_report(store: Store, result: dict, summary: dict, cfg: dict) -> str:
             lines.append(f"- {target['sentence']}")
             lines.append("- 方法贡献看次要比较里相对固定物理测量、强排序器和同预算数值搜索的增量，"
                          "不由上面的效果目标代替。")
+        if claims.get("sentence"):
+            lines.append(f"- {claims['sentence']}")
         lines.append("")
     p = result.get("pilot", {})
     if p:
@@ -83,6 +245,8 @@ def write_report(store: Store, result: dict, summary: dict, cfg: dict) -> str:
             lines.append("- **Warning:** one action is best in more than 70% of development "
                          "cases. Consider merging it into the base pipeline (decision node 1).")
         lines.append("")
+        lines.extend(_render_feature_head_table(p.get("information") or {}))
+        lines.extend(_render_baseline_audit(p.get("baseline_audit")))
     lines += ["## Methods on hidden configurations", "",
               "| method | deployable | configs | regret | 95% CI | in-family | held-out | "
               "deploy log10 err | success | RMST (CU) | diag % |",

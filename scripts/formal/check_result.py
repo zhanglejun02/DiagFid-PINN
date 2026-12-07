@@ -30,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("summary_json", nargs="?",
                     default="runs/diagfid_v21/evaluation/summary.json")
+    ap.add_argument("--require-diagfid", action="store_true",
+                    help="fail if the LLM-proposed main arm 'diagfid' did not run")
     args = ap.parse_args(argv)
     path = Path(args.summary_json)
     if not path.exists():
@@ -42,6 +44,10 @@ def main(argv: list[str] | None = None) -> int:
     print("效果目标" + ("达到。" if target.get("met") else "未达到。这不单独否定论文。"))
     comparisons = summary.get("comparisons_vs_main") or {}
     main = summary.get("main_method", "")
+    if args.require_diagfid and main != "diagfid":
+        print(f"正式实验要求主方法为 diagfid，当前为 {main!r}（缺少语言模型提议器结果）。",
+              file=sys.stderr)
+        return 1
     missing = []
     print(f"主方法是 {main}。方法贡献看它相对下列对照的部署对数误差差（负值表示主方法更好）：")
     for name in CONTRIBUTION:
@@ -51,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
         print(_line(name, block))
         if block is None:
             missing.append(name)
+    claims = summary.get("contribution_claims") or {}
+    if claims.get("sentence"):
+        print(claims["sentence"])
     if missing:
         print("实验还不完整，缺比较：" + ", ".join(missing), file=sys.stderr)
         return 1

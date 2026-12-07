@@ -20,6 +20,12 @@ NODE1_MIN_CASE_FRACTION = 0.30
 EFFECT_TARGET_LOG10_GAIN = math.log10(2)
 EFFECT_TARGET_ALPHA = 0.05
 CONTRIBUTION_BASELINES = ("fixed_phys", "raw_ranker_trees", "evolved_phys_search")
+HEAD_LABELS = {
+    "ridge": "岭回归",
+    "trees": "极端随机树",
+    "knn": "近邻检索",
+    "policy": "决策列表",
+}
 
 
 def feature_gain(regret_new, regret_base, groups, n_boot: int) -> dict:
@@ -65,28 +71,63 @@ def node2_gate(info: dict) -> dict:
     """Does a coarse error summary help, and do fixed physics measurements beat plain logs?"""
     caveat = info.get("caveat", "")
     representation = info.get("representation")
-    h0 = (info.get("h0_oracle_vs_logs") or {}).get("ridge")
-    trees = (info.get("h0_oracle_vs_logs") or {}).get("trees")
+    primary_head = info.get("primary_head") or "ridge"
+    head_label = HEAD_LABELS.get(primary_head, primary_head)
+    h0_all = info.get("h0_oracle_vs_logs") or {}
+    h0 = h0_all.get(primary_head) or h0_all.get("ridge")
+    h0_ridge = h0_all.get("ridge")
+    trees = h0_all.get("trees")
     phys = info.get("physics_vs_logs")
+    phys_ridge = info.get("physics_vs_logs_ridge")
     raw = info.get("physics_vs_raw")
     if h0 is None:
         h0_block = _unavailable(info.get("reason") or "误差上限检验没有跑")
     else:
-        sentence = _comparison_sentence(f"粗误差摘要（{representation}，岭回归）", "标准日志", h0)
-        if trees is not None and bool(trees["pass"]) != bool(h0["pass"]):
+        used_label = HEAD_LABELS.get(primary_head if primary_head in h0_all else "ridge",
+                                     primary_head)
+        sentence = _comparison_sentence(f"粗误差摘要（{representation}，{used_label}）",
+                                        "标准日志", h0)
+        if trees is not None and h0_ridge is not None and bool(trees["pass"]) != bool(
+                h0_ridge["pass"]):
             sentence += "树模型的结论和岭回归不一致，所以这项结果依赖预测头。"
-        sentence += ("这项通过只说明这种粗摘要加上岭回归已经能降低选择遗憾。" if h0["pass"]
+        sentence += ("这项通过只说明这种粗摘要加上预测头已经能降低选择遗憾。" if h0["pass"]
                      else caveat)
         h0_block = {**h0, "sentence": sentence}
     if phys is None:
         phys_block = _unavailable(info.get("reason") or "固定物理测量还不能和标准日志比较")
     else:
-        phys_block = {**phys, "sentence": _comparison_sentence("固定物理测量", "标准日志", phys)}
+        label_prefix = ("固定物理测量" if primary_head == "ridge"
+                        else f"固定物理测量（主头：{head_label}）")
+        sentence = _comparison_sentence(label_prefix, "标准日志", phys)
+        if primary_head != "ridge" and phys_ridge is not None:
+            r_word = "低" if phys_ridge["mean"] < 0 else "高"
+            r_end = "通过" if phys_ridge["pass"] else "未通过"
+            sentence += (f"（预注册岭回归对照保留：比标准日志{r_word} "
+                         f"{abs(phys_ridge['mean']):.3f}，95% 区间 "
+                         f"[{phys_ridge['ci'][0]:.3f}, {phys_ridge['ci'][1]:.3f}]，{r_end}。）")
+        phys_block = {**phys, "head": primary_head, "sentence": sentence}
+    ridge_retained = None
+    if phys_ridge is not None:
+        ridge_retained = {
+            **phys_ridge,
+            "head": "ridge",
+            "sentence": _comparison_sentence("固定物理测量（岭回归）", "标准日志", phys_ridge),
+        }
     raw_block = None
     if raw is not None:
-        raw_block = {**raw, "sentence": _comparison_sentence("固定物理测量", "原始场排序器", raw)}
-    return {"h0": h0_block, "physics_vs_logs": phys_block, "physics_vs_raw": raw_block,
-            "caveat": caveat, "representation": representation}
+        label_prefix = ("固定物理测量" if primary_head == "ridge"
+                        else f"固定物理测量（主头：{head_label}）")
+        raw_block = {**raw, "head": primary_head,
+                     "sentence": _comparison_sentence(label_prefix, "原始场排序器", raw)}
+    return {
+        "primary_head": primary_head,
+        "h0": h0_block,
+        "physics_vs_logs": phys_block,
+        "physics_vs_logs_ridge": ridge_retained,
+        "physics_vs_raw": raw_block,
+        "caveat": caveat,
+        "representation": representation,
+    }
 
 
 def effect_target(primary: dict, main: str) -> dict:
@@ -134,3 +175,67 @@ def effect_target(primary: dict, main: str) -> dict:
             "max_error_ratio": 0.5, "comparisons": checks, "rule": rule,
             "contribution_baselines": list(CONTRIBUTION_BASELINES),
             "sentence": f"隐藏集上，{main} 的部署误差：" + "；".join(bits) + "。" + head}
+
+
+def _claim_pass(effect: dict | None) -> bool:
+    if not effect:
+        return False
+    mean, ci = effect.get("mean"), effect.get("ci") or [float("nan"), float("nan")]
+    return bool(np.isfinite(mean) and mean < 0 and np.isfinite(ci[1]) and ci[1] < 0)
+
+
+def contribution_claims(
+    methods: dict,
+    comparisons: dict,
+    main: str,
+    search_vs_fixed: dict | None = None,
+) -> dict:
+    """Separate 'learning what to measure vs fixed observations' from 'LLM vs numerical search'."""
+    vs_fixed = (comparisons.get("fixed_phys") or {}).get("deploy_log_err")
+    vs_fixed_regret = (comparisons.get("fixed_phys") or {}).get("regret")
+    vs_raw = (comparisons.get("raw_ranker_trees") or {}).get("deploy_log_err")
+    vs_search = (comparisons.get("evolved_phys_search") or {}).get("deploy_log_err")
+    vs_search_regret = (comparisons.get("evolved_phys_search") or {}).get("regret")
+
+    learn_ok = _claim_pass(vs_fixed)
+    raw_ok = _claim_pass(vs_raw)
+    llm_available = main == "diagfid" and "evolved_phys_search" in methods
+    llm_ok = _claim_pass(vs_search) if llm_available else False
+
+    parts = []
+    if vs_fixed is not None:
+        parts.append(
+            f"主张 A（学习测量优于固定物理测量）：{main} 相对 fixed_phys 的部署对数误差差为 "
+            f"{vs_fixed['mean']:.4f}，95% 区间 [{vs_fixed['ci'][0]:.4f}, {vs_fixed['ci'][1]:.4f}]"
+            + ("（支持）。" if learn_ok else "（未达区间整体为负）。")
+        )
+    if llm_available and vs_search is not None:
+        parts.append(
+            f"主张 B（语言模型提议器优于同预算数值搜索）：diagfid 相对 evolved_phys_search 的部署"
+            f"对数误差差为 {vs_search['mean']:.4f}，95% 区间 "
+            f"[{vs_search['ci'][0]:.4f}, {vs_search['ci'][1]:.4f}]"
+            + ("（支持语言模型提议器的额外价值）。"
+               if llm_ok else "（未达区间整体为负；若主张 A 成立，这不否定测量学习本身，"
+               "只说明提议器相对同预算数值搜索无显著增量）。")
+        )
+    elif not llm_available:
+        parts.append("主张 B（语言模型提议器对比同预算数值搜索）：未运行 LLM 提议器臂（diagfid），"
+                     "无法评估语言模型相对数值搜索的增量。")
+    return {
+        "main_method": main,
+        "learning_vs_fixed": {
+            "pass": learn_ok,
+            "also_beats_raw_trees": raw_ok,
+            "deploy_log_err": vs_fixed,
+            "regret": vs_fixed_regret,
+            "vs_raw_ranker_trees": vs_raw,
+            "search_vs_fixed_phys": search_vs_fixed,
+        },
+        "llm_vs_search": {
+            "available": llm_available,
+            "pass": llm_ok,
+            "deploy_log_err": vs_search,
+            "regret": vs_search_regret,
+        },
+        "sentence": " ".join(parts),
+    }

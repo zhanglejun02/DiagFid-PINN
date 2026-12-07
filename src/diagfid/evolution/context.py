@@ -13,7 +13,7 @@ import numpy as np
 from diagfid import ACTIONS
 from diagfid.evolution.evaluator import Case, ProgramEvaluator, base_matrix, loss_matrix
 from diagfid.heads.evaluation import grouped_cv
-from diagfid.heads.models import Preprocessor, RidgeHead, deltas
+from diagfid.heads.models import Preprocessor, deltas, make_head
 
 
 def _fmt(x: float) -> str:
@@ -21,14 +21,16 @@ def _fmt(x: float) -> str:
 
 
 def build_context(evaluator: ProgramEvaluator, program, cases: list[Case], base_keys: list[str],
-                  n_high: int = 6, n_pairs: int = 4, margin: float = 0.3) -> dict:
+                  n_high: int = 6, n_pairs: int = 4, margin: float = 0.3,
+                  head: str = "ridge", head_kw: dict | None = None) -> dict:
     ids = [c.case_id for c in cases]
     F, cost = evaluator.features(program, ids)
     Xb, _ = base_matrix(cases, base_keys)
     X = np.hstack([Xb, F])
     L = loss_matrix(cases)
     groups = np.array([c.config_id for c in cases])
-    res = grouped_cv(RidgeHead, X, L, groups, np.array([c.family for c in cases]))
+    res = grouped_cv(lambda: make_head(head, **(head_kw or {})), X, L, groups,
+                     np.array([c.family for c in cases]))
     D = deltas(L)
     best = np.nanargmin(L, axis=1)
     names = program.feature_names()
@@ -65,6 +67,7 @@ def build_context(evaluator: ProgramEvaluator, program, cases: list[Case], base_
             pairs.append({"a": case_view(i), "b": case_view(j),
                           "feature_distance": round(float(dist[i, j]), 3)})
     return {
+        "head": head,
         "program": program.to_dict(),
         "cv_regret": float(res.by_group_mean(groups)),
         "mean_cost_cu": float(cost.mean()),

@@ -136,26 +136,102 @@ class RidgeHead(_PerActionRegressor):
 
 
 class TreeHead(_PerActionRegressor):
-    name = "trees"
+    """Extra-trees per action; leaf size and feature subsample are chosen by inner grouped CV."""
 
-    def __init__(self, n_estimators: int = 300, min_samples_leaf: int = 3, seed: int = 0):
-        self.kw = dict(n_estimators=n_estimators, min_samples_leaf=min_samples_leaf,
-                       random_state=seed, max_features=0.5)
+    name = "trees"
+    candidates = ((1, 0.3), (2, 0.5), (3, 0.5), (5, 0.5), (8, 1.0))
+
+    def __init__(
+        self,
+        n_estimators: int = 300,
+        min_samples_leaf: int | None = None,
+        max_features: float | str | None = None,
+        cv_estimators: int = 24,
+        seed: int = 0,
+    ):
+        self.n_estimators = n_estimators
+        self.min_samples_leaf = min_samples_leaf
+        self.max_features = max_features
+        self.cv_estimators = cv_estimators
+        self.seed = seed
 
     def _make(self):
-        return ExtraTreesRegressor(**self.kw)
+        return ExtraTreesRegressor(
+            n_estimators=self.n_estimators,
+            min_samples_leaf=self.min_samples_leaf_,
+            max_features=self.max_features_,
+            random_state=self.seed,
+        )
+
+    def fit(self, X, L, groups, families=None):
+        if self.min_samples_leaf is not None or self.max_features is not None:
+            self.min_samples_leaf_ = 3 if self.min_samples_leaf is None else self.min_samples_leaf
+            self.max_features_ = 0.5 if self.max_features is None else self.max_features
+        else:
+            self.min_samples_leaf_, self.max_features_ = self._select_params(X, L, groups)
+        return super().fit(X, L, groups, families)
+
+    def _select_params(self, X, L, groups) -> tuple[int, float | str]:
+        groups = np.asarray(groups)
+        k = min(4, len(np.unique(groups)))
+        if k < 2:
+            return 3, 0.5
+        D, ok = _masked_targets(L)
+        best, best_err = (3, 0.5), np.inf
+        for leaf, mf in self.candidates:
+            err, n = 0.0, 0
+            for tr, te in GroupKFold(k).split(X, groups=groups):
+                h = TreeHead(
+                    n_estimators=self.cv_estimators,
+                    min_samples_leaf=leaf,
+                    max_features=mf,
+                    seed=self.seed,
+                ).fit(X[tr], L[tr], groups[tr])
+                P = h.predict(X[te])
+                m = ok[te]
+                err += float(np.sum((P[m] - D[te][m]) ** 2))
+                n += int(m.sum())
+            err /= max(n, 1)
+            if err < best_err - 1e-12:
+                best, best_err = (leaf, mf), err
+        return best
 
 
 class KNNHead(_PerActionRegressor):
-    """Retrieval baseline: average Delta of the nearest training cases."""
+    """Retrieval head: distance-weighted average Delta of k nearest training cases (CV-tuned k)."""
 
     name = "knn"
+    ks = (1, 3, 5, 9, 15)
 
-    def __init__(self, k: int = 5):
+    def __init__(self, k: int | None = None):
         self.k = k
 
     def _make(self):
-        return _KNN(self.k)
+        return _KNN(self.k_)
+
+    def fit(self, X, L, groups, families=None):
+        self.k_ = self.k if self.k is not None else self._select_k(X, L, groups)
+        return super().fit(X, L, groups, families)
+
+    def _select_k(self, X, L, groups) -> int:
+        groups = np.asarray(groups)
+        folds = min(4, len(np.unique(groups)))
+        if folds < 2:
+            return 5
+        D, ok = _masked_targets(L)
+        best, best_err = 5, np.inf
+        for k in self.ks:
+            err, n = 0.0, 0
+            for tr, te in GroupKFold(folds).split(X, groups=groups):
+                h = KNNHead(k=k).fit(X[tr], L[tr], groups[tr])
+                P = h.predict(X[te])
+                m = ok[te]
+                err += float(np.sum((P[m] - D[te][m]) ** 2))
+                n += int(m.sum())
+            err /= max(n, 1)
+            if err < best_err - 1e-12:
+                best, best_err = k, err
+        return best
 
 
 class _KNN:
@@ -224,8 +300,20 @@ class Fixed(Head):
         return out
 
 
-HEADS = {"ridge": RidgeHead, "trees": TreeHead, "knn": KNNHead}
+HEADS = {
+    "ridge": RidgeHead,
+    "trees": TreeHead,
+    "knn": KNNHead,
+    "best_fixed": BestFixed,
+    "family_best_fixed": PerFamilyBestFixed,
+}
 
 
-def make_head(name: str, **kw) -> Head:
+def make_head(name: str = "ridge", **kw) -> Head:
+    if name == "policy":
+        from diagfid.evolution.policy import DecisionListLearner
+
+        return DecisionListLearner(**kw)
+    if name not in HEADS:
+        raise ValueError(f"unknown head {name!r}; known: {sorted([*HEADS, 'policy'])}")
     return HEADS[name](**kw)

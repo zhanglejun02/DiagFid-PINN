@@ -202,3 +202,24 @@ def test_evaluate_without_hidden_cases_writes_the_pilot_slot(tmp_path):
     assert result["rows"] == []
     assert result["hidden_cases"] == 0
     assert result["pilot"] == {}
+
+
+def test_manifest_and_training_code_hash_reject_stale_run_directory(tmp_path, monkeypatch):
+    from diagfid.experiments import config as cfg_mod
+
+    cfg = load_config(overrides={"out_dir": str(tmp_path), "seed": 7})
+    store = Store(tmp_path)
+    stage_plan(cfg, store)
+    assert (tmp_path / "manifest.json").exists()
+
+    # Changing training code hash invalidates stored snapshots/menus
+    fake_hashes = {**cfg_mod.code_hashes(), "training": "deadbeef00000000"}
+    monkeypatch.setattr(cfg_mod, "code_hashes", lambda: fake_hashes)
+    with pytest.raises(ConfigConflict, match="code_hashes.training"):
+        require_compatible(cfg, tmp_path)
+
+    # Pre-fix directories without manifest.json are also rejected
+    monkeypatch.undo()
+    (tmp_path / "manifest.json").unlink()
+    with pytest.raises(ConfigConflict, match="manifest.json"):
+        require_compatible(cfg, tmp_path)

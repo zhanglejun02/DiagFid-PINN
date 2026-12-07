@@ -22,4 +22,4 @@ if [[ "$status" -ne 0 ]]; then
   echo "先导未通过（退出码 ${status}）。不要运行 scripts/formal/run_full.sh。" >&2
   exit "$status"
 fi
-echo "先导通过。确认要冻结的 schedule 与任务表之后，再运行 scripts/formal/run_full.sh。"
+echo "先导通过。检查 report/pilot.md 中的特征×预测头表并确认预测头后，运行 scripts/formal/run_evolve_pilot.sh。"

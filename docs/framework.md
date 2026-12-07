@@ -19,9 +19,10 @@ plan → warmup → menu → score → features → evolve → evaluate → repo
 | `evolve` | 对每个（投影类型 × 提议器 × 开发顺序）运行程序进化 | `evolution/<臂>_<提议器>/<顺序>/` |
 | `evaluate` | 先导检查（节点一）；在隐藏集合上评估全部方法；前向迁移与保持能力；题序敏感性 | `evaluation/results.json` |
 | `report` | 汇总统计（主终点、配对比较、二乘二交互作用）并画图 | `evaluation/summary.json`、`report/` |
+| `evolve-pilot` | 在公开集合（`dev + promotion`）上执行真实语言模型预检与短阶段进化对比，不触碰隐藏集合 | `evolve_pilot/`、`evaluation/evolve_pilot.json`、`report/evolve_pilot.md` |
 | `calibrate` | 在当前硬件上测量每 CU 秒数和诊断残差点的相对成本 | `calibration.json` |
 
-每个阶段都可续跑：已完成的项目由输出文件识别并跳过。`warmup`、`menu`、`features` 支持 `--shard i/n`，可以在多张 GPU 或多台机器上并行；`warmup`、`menu`、`score`、`features` 另支持 `--splits dev ...` 仅运行指定集合（如开发集先导）。
+每个阶段都可续跑，并由 `manifest.json` 按阶段管理指纹（训练代码与菜单配置、`refs/_stamp.json`、`features/<case>.json` 的 `_stamp`、各进化运行的 `stamp`）：修改训练求解代码或预热/菜单配置会拒绝沿用旧目录；仅修改 `evolution.head` 或进化阶段数会保留已跑完的 PINN 快照与菜单，只重跑受影响的进化与评估阶段。`warmup`、`menu`、`features` 支持 `--shard i/n`，可以在多张 GPU 或多台机器上并行；`warmup`、`menu`、`score`、`features` 另支持 `--splits dev ...` 仅运行指定集合。
 
 信息边界（提案 §7.3）：在线组件（`pinn`、`repair`、`diagnostics`、`heads`、`evolution`）不能导入 `diagfid.reference`、`diagfid.experiments` 或任何 `exact_solution`，由 `tests/test_information_boundary.py` 静态检查。
 
@@ -110,7 +111,7 @@ diagfid all --config configs/smoke.yaml      # 结果在 runs/smoke/，报告在
 
 冒烟配置的网络、预算和集合都极小，数字没有意义，只用于检查整条流程能跑通。
 
-正式 GPU 实验的操作顺序、分片和验收条件在 [`HANDOFF.md`](../HANDOFF.md)。对应脚本是 `scripts/formal/run_calibrate.sh`、`run_pilot.sh`、`run_full.sh`。
+正式 GPU 实验的操作顺序、分片和验收条件在 [`HANDOFF.md`](../HANDOFF.md)。对应脚本是 `scripts/formal/run_calibrate.sh`、`run_pilot.sh`、`run_evolve_pilot.sh`、`run_full.sh`。
 
 **正式实验（GPU）：**
 

@@ -4,13 +4,12 @@ import copy
 import json
 from pathlib import Path
 
+from diagfid.experiments.provenance import (
+    ARTIFACT_SCHEMA_VERSION,
+    code_hashes,
+    training_comparable_config,
+)
 from diagfid.utils.io import deep_update, load_yaml, stable_hash
-
-# Output path is not part of the experiment. A resume that only spells the directory differently
-# is the same run. Statistical thresholds are also excluded: they do not change the plan,
-# warm-up or menu, and the pilot is what measures the tie tolerance.
-_FINGERPRINT_IGNORE = ("out_dir",)
-_STATS_IGNORE = ("tie_tol", "n_boot")
 
 FINE_TAIL = [0.9, 0.95, 0.98, 0.99, 0.995, 0.998, 0.999, 0.9995, 1.0]
 
@@ -55,10 +54,12 @@ DEFAULT_CONFIG: dict = {
         "arms": ["phys", "plain"],
         "llm": {"model": None, "temperature": 0.7},
         "n_stages": 6,
+        "pilot_stages": 3,
         "configs_per_stage": 4,
         "candidates_per_stage": 8,
         "population": 4,
         "head": "ridge",
+        "head_kw": {},
         "promotion": {"kind": "bootstrap", "min_prob": 0.9, "min_effect": 0.0, "tie_tol": 0.02},
     },
     "evaluation": {
@@ -95,11 +96,12 @@ class ConfigConflict(RuntimeError):
 
 
 def comparable_config(cfg: dict) -> dict:
-    out = {k: v for k, v in cfg.items() if k not in _FINGERPRINT_IGNORE}
-    evaluation = out.get("evaluation")
-    if isinstance(evaluation, dict):
-        out["evaluation"] = {k: v for k, v in evaluation.items() if k not in _STATS_IGNORE}
-    return out
+    """Configuration subset that governs plan, warm-up snapshots and continuation menus.
+
+    Downstream settings (``evolution.*``, ``evaluation.*``, ``budget.diag_cap_frac``) have their
+    own stage stamps so changing ``evolution.head`` after the pilot does not discard PINN runs.
+    """
+    return training_comparable_config(cfg)
 
 
 def config_fingerprint(cfg: dict) -> str:
@@ -122,21 +124,38 @@ def differing_paths(a, b, prefix: str = "") -> list[str]:
 
 
 def require_compatible(cfg: dict, root: str | Path) -> None:
-    """Refuse to resume a directory whose saved config is not this one.
+    """Refuse to resume a directory whose training configuration or code version differs.
 
-    ``plan`` used to return the existing plan whenever ``plan.json`` was present, so editing
-    the seed or the warm-up budget and rerunning into the same directory silently kept the old
-    tasks. The saved ``config.json`` is the fingerprint. A mismatch names the changed entries
-    and leaves the directory untouched.
+    Pre-fix directories without ``manifest.json``, directories with a different schema version,
+    and directories whose training-code hash changed are rejected so bug fixes never silently
+    reuse stale snapshots or menus. Downstream stage changes (features, evolution head, LLM
+    model, prompt) are tracked by stage-specific stamps without discarding PINN runs.
     """
     root = Path(root)
-    cfg_path, plan_path = root / "config.json", root / "plan.json"
-    if not cfg_path.exists() and not plan_path.exists():
+    cfg_path = root / "config.json"
+    plan_path = root / "plan.json"
+    manifest_path = root / "manifest.json"
+    if not cfg_path.exists() and not plan_path.exists() and not manifest_path.exists():
         return
     if not cfg_path.exists():
         raise ConfigConflict(
             f"{root} 里已经有 plan.json，但没有 config.json，无法核对这次配置是不是同一次实验。"
             "请换一个新的 --out 目录。")
+    if not manifest_path.exists():
+        raise ConfigConflict(
+            f"{root} 缺少 manifest.json（由旧版代码生成），无法保证快照和菜单未受历史问题影响。"
+            "请换一个新的 --out 目录。")
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("schema_version") != ARTIFACT_SCHEMA_VERSION:
+        raise ConfigConflict(
+            f"{root} 的产物版本为 {manifest.get('schema_version')}，当前要求 "
+            f"{ARTIFACT_SCHEMA_VERSION}。请换一个新的 --out 目录。")
+    saved_train_code = (manifest.get("code_hashes") or {}).get("training")
+    current_train_code = code_hashes()["training"]
+    if saved_train_code != current_train_code:
+        raise ConfigConflict(
+            f"{root} 的训练代码指纹 ({saved_train_code}) 与当前代码 ({current_train_code}) 不一致 "
+            "(code_hashes.training)。训练/求解相关代码已更新，请换一个新的 --out 目录。")
     stored = json.loads(cfg_path.read_text())
     if config_fingerprint(stored) == config_fingerprint(cfg):
         return

@@ -2,16 +2,20 @@
 
 import json
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import yaml
 
 from diagfid.cli import main as cli_main
-from diagfid.experiments.config import load_config
+from diagfid.experiments.config import ConfigConflict, load_config
 from scripts.formal.check_infra import main as check_infra
 from scripts.formal.check_pilot import main as check_pilot
+from scripts.formal.check_preflight import main as check_preflight
 from scripts.formal.check_result import main as check_result
 from scripts.formal.prepare_config import main as prepare_config
+from scripts.formal.verify_gpu_pipeline import main as verify_gpu_pipeline
 from scripts.pilot_stats import main as pilot_stats
 
 
@@ -73,10 +77,14 @@ def test_result_check_requires_the_contribution_rows(tmp_path):
             "deploy_log_err": {"mean": -0.2, "ci": [-0.3, -0.05]}}
     path.write_text(json.dumps(summary))
     assert check_result([str(path)]) == 0
+    assert check_result([str(path), "--require-diagfid"]) == 0
+    summary["main_method"] = "evolved_phys_search"
+    path.write_text(json.dumps(summary))
+    assert check_result([str(path), "--require-diagfid"]) == 1
 
 
 def test_shell_scripts_parse():
-    for name in ("run_calibrate.sh", "run_pilot.sh", "run_full.sh"):
+    for name in ("run_calibrate.sh", "run_pilot.sh", "run_evolve_pilot.sh", "run_full.sh"):
         script = f"scripts/formal/{name}"
         subprocess.run(["bash", "-n", script], check=True)
 
@@ -188,3 +196,168 @@ def test_sharded_dev_splits_pilot_does_not_touch_hidden_or_promotion(tmp_path):
     assert warmups == {"poisson2d-dev-00_s0", "poisson2d-dev-01_s0"}
     scores = json.loads((out / "scores.json").read_text())
     assert set(scores) == {"poisson2d-dev-00_s0", "poisson2d-dev-01_s0"}
+    pilot_data = json.loads((out / "evaluation" / "pilot.json").read_text())
+    matrix = pilot_data["information"]["feature_head_matrix"]
+    for rep in ("logs", "raw", "fixed_phys"):
+        for h in ("ridge", "trees", "knn"):
+            assert "regret" in matrix[rep][h] and "deploy_log_err" in matrix[rep][h]
+    assert "poisson2d" in pilot_data["baseline_audit"]["by_family"]
+
+
+class _PreflightStub(BaseHTTPRequestHandler):
+    def do_POST(self):
+        cand = {
+            "candidates": [{
+                "rationale": "probe higher spatial mode",
+                "program": {
+                    "name": "llm_cand",
+                    "measurements": [
+                        {"id": "m1", "test": {"op": "mode", "dim": "x", "k": 3, "phase": "sin"},
+                         "proj": "phys", "level": 2},
+                    ],
+                    "features": [],
+                    "branches": [],
+                },
+            }]
+        }
+        body = json.dumps({
+            "choices": [{"message": {"content": json.dumps(cand)}}],
+            "usage": {"prompt_tokens": 15, "completion_tokens": 9},
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_evolve_pilot_and_primary_head_propagation(tmp_path, monkeypatch):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _PreflightStub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        out = tmp_path / "run"
+        cfg = tmp_path / "cfg.yaml"
+        cfg.write_text(yaml.safe_dump({
+            "experiment": "head_and_preflight",
+            "out_dir": str(out),
+            "seed": 19,
+            "tasks": {
+                "poisson2d": {"dev": 2, "promotion": 1, "hidden": 1},
+                "heat2d": {"dev": 0, "promotion": 0, "hidden": 0},
+                "burgers1d": {"dev": 0, "promotion": 0, "hidden": 0},
+                "allen_cahn1d": {"dev": 0, "promotion": 0, "hidden": 0},
+                "wave1d": {"dev": 0, "promotion": 0, "hidden": 1},
+            },
+            "seeds": {"dev": 1, "promotion": 1, "hidden": 1},
+            "dev_orders": ["stratified"],
+            "train": {
+                "device": "cpu",
+                "model": {"width": 8, "depth": 2, "fourier": {"n_features": 4, "sigma": 1.0}},
+                "optimizer": {"name": "adam", "lr": 3e-3},
+                "weighting": {"scheme": "fixed"},
+                "batch": {"interior": 128, "boundary": 32, "initial": 32, "periodic": 16},
+                "schedule": [],
+            },
+            "budget": {
+                "warmup_cu": 3, "mechanism_cu": 5, "diag_cap_frac": 0.5,
+                "checkpoints": [0.5, 1.0],
+                "replicates": {"configs_per_family": 1, "n": 2},
+                "probe": {"interior": 64, "boundary": 16, "initial": 16, "periodic": 8},
+            },
+            "diagnostics": {"grid": {"cells_per_dim": 2}, "probe_n": 64, "raw_field_n": 4,
+                            "fingerprint_configs": 1},
+            "reference": {"grids": {"poisson2d": {"nx": 17, "ny": 17},
+                                    "wave1d": {"nx": 17, "nt": 17}}},
+            "evolution": {
+                "proposers": ["llm", "mutation"],
+                "arms": ["phys", "plain"],
+                "n_stages": 2,
+                "pilot_stages": 1,
+                "configs_per_stage": 2,
+                "candidates_per_stage": 1,
+                "population": 2,
+                "head": "ridge",
+            },
+            "evaluation": {"n_boot": 50},
+        }))
+
+        # --require-llm refuses to run when LLM env vars are absent
+        monkeypatch.delenv("DIAGFID_LLM_API_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.delenv("DIAGFID_LLM_MODEL", raising=False)
+        with pytest.raises(RuntimeError):
+            cli_main(["evolve-pilot", "--config", str(cfg), "--require-llm"])
+
+        monkeypatch.setenv("DIAGFID_LLM_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}")
+        monkeypatch.setenv("DIAGFID_LLM_API_KEY", "stub-key")
+        monkeypatch.setenv("DIAGFID_LLM_MODEL", "stub-gpt-locked")
+        assert cli_main(["evolve-pilot", "--config", str(cfg), "--require-llm"]) == 0
+
+        # Hidden split was NOT touched during evolve-pilot!
+        warmups = {p.stem for p in (out / "warmup").glob("*.json")}
+        assert all("-hid-" not in w for w in warmups)
+        ep_path = out / "evaluation" / "evolve_pilot.json"
+        ep = json.loads(ep_path.read_text())
+        assert ep["preflight"]["preflight_ok"] is True
+        assert ep["preflight"]["cache_replay_ok"] is True
+        assert ep["preflight"]["program_changed_in_candidates"] is True
+        assert ep["claims"]["llm_vs_search"] is not None
+        assert check_preflight([str(ep_path), "--require-llm"]) == 0
+
+        # Complete full run under ridge first
+        assert cli_main(["all", "--config", str(cfg), "--require-llm"]) == 0
+        snap_file = next((out / "warmup").glob("*.pt"))
+        mtime_before = snap_file.stat().st_mtime_ns
+
+        # Switching evolution.head to trees must reject stale ridge evolution until evolve reruns,
+        # while preserving all PINN snapshots/menus!
+        trees_args = [
+            "--config", str(cfg),
+            "--set", "evolution.head=trees",
+            "--set", "evolution.head_kw={n_estimators: 16, min_samples_leaf: 1}",
+        ]
+        with pytest.raises(ConfigConflict):
+            cli_main(["evaluate", *trees_args])
+
+        assert cli_main(["evolve", *trees_args, "--require-llm"]) == 0
+        assert cli_main(["evaluate", *trees_args]) == 0
+        assert cli_main(["report", *trees_args]) == 0
+        assert snap_file.stat().st_mtime_ns == mtime_before  # PINN snapshots untouched!
+
+        res = json.loads((out / "evaluation" / "results.json").read_text())
+        assert res["primary_head"] == "trees"
+        by_name = {m["name"]: m for m in res["methods"]}
+        for primary_m in ("logs_head", "fixed_plain", "fixed_phys", "fixed_phys_early",
+                          "dual_basis", "fingerprint", "error_oracle",
+                          "diagfid", "evolved_phys_search",
+                          "evolved_plain_llm", "evolved_plain_search"):
+            assert by_name[primary_m]["head"] == "trees", primary_m
+            assert by_name[primary_m]["head_kw"] == {"n_estimators": 16, "min_samples_leaf": 1}
+        assert by_name["raw_ranker_ridge"]["head"] == "ridge"
+        assert by_name["raw_ranker_trees"]["head"] == "trees"
+        assert by_name["knn_retrieval"]["head"] == "knn"
+        assert by_name["policy_evolution"]["head"] == "policy"
+
+        # Node 2 reports primary head=trees AND retains the pre-registered ridge comparison
+        node2 = res["pilot"]["gates"]["node2"]
+        assert node2["primary_head"] == "trees"
+        assert node2["physics_vs_logs_ridge"]["head"] == "ridge"
+        assert "预注册岭回归对照保留" in node2["physics_vs_logs"]["sentence"]
+
+        summary = json.loads((out / "evaluation" / "summary.json").read_text())
+        assert summary["main_method"] == "diagfid"
+        assert summary["contribution_claims"]["llm_vs_search"]["available"] is True
+        assert check_result([str(out / "evaluation" / "summary.json"), "--require-diagfid"]) == 0
+    finally:
+        server.shutdown()
+
+
+def test_verify_gpu_pipeline_runs_cleanly(tmp_path):
+    out = tmp_path / "verify.json"
+    assert verify_gpu_pipeline(["--config", "configs/smoke.yaml", "--out", str(out)]) == 0
+    rep = json.loads(out.read_text())
+    assert rep["ok"] is True
+    assert rep["subprocess_determinism"]["max_param_abs_diff"] == 0.0

@@ -105,10 +105,21 @@ def burgers_cole_hopf(x: np.ndarray, t: float, nu: float, n_quad: int = 200) -> 
     """Exact solution of u_t + u u_x = nu u_xx with u(x, 0) = -sin(pi x) (Cole-Hopf)."""
     if t == 0:
         return -np.sin(np.pi * x)
-    s, w = np.polynomial.hermite.hermgauss(n_quad)
+    if n_quad <= 300:
+        s, w = np.polynomial.hermite.hermgauss(n_quad)
+        gauss_term = 0.0
+    else:
+        # NumPy's hermgauss overflows float64 above ~360 nodes; composite Gauss-Legendre does not.
+        xg, wg = np.polynomial.legendre.leggauss(16)
+        n_cells = max(16, math.ceil(n_quad / 16))
+        edges = np.linspace(-16.0, 16.0, n_cells + 1)
+        s = np.concatenate([0.5 * (b - a) * xg + 0.5 * (a + b)
+                            for a, b in zip(edges[:-1], edges[1:])])
+        w = np.concatenate([0.5 * (b - a) * wg for a, b in zip(edges[:-1], edges[1:])])
+        gauss_term = -(s[None, :] ** 2)
     eta = 2.0 * np.sqrt(nu * t) * s
     y = x[:, None] - eta[None, :]
-    expo = -np.cos(np.pi * y) / (2.0 * np.pi * nu)
+    expo = gauss_term - np.cos(np.pi * y) / (2.0 * np.pi * nu)
     expo -= expo.max(axis=1, keepdims=True)
     f = w[None, :] * np.exp(expo)
     return -(np.sin(np.pi * y) * f).sum(axis=1) / f.sum(axis=1)

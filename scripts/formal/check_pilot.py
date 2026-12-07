@@ -33,11 +33,30 @@ def main(argv: list[str] | None = None) -> int:
         print(gates["continue_sentence"])
     noise = pilot.get("label_noise_sd")
     if noise is not None:
-        suggested = 2 * noise
-        print(f"标签噪声 SD={noise:.4f}。若要改并列容差，可设 evaluation.tie_tol≈{suggested:.4f}。")
+        qs = pilot.get("label_noise_quantiles") or [None, None]
+        med = qs[0]
+        q_note = (f"（中位数={med:.4f}，90% 分位={qs[1]:.4f}）"
+                  if med is not None and qs[1] is not None else "")
+        suggested = 2 * (med if med is not None and noise > 2.5 * med else noise)
+        print(f"标签噪声 RMS SD={noise:.4f}{q_note}。若要改并列容差，参考约 2×SD≈{suggested:.4f}。")
         print("这一项不改变菜单，可以写进同一输出目录的配置后继续。")
+    fh = ((pilot.get("information") or {}).get("feature_head_matrix")) or {}
+    if fh:
+        phead = (pilot.get("information") or {}).get("primary_head", "ridge")
+        print(f"开发集特征×预测头分组 CV 遗憾（当前主头={phead}）：")
+        for rep in ("logs", "raw", "fixed_phys"):
+            if rep not in fh:
+                continue
+            cells = ", ".join(
+                f"{h}: regret={fh[rep][h]['regret']:.3f}"
+                + (f" err={fh[rep][h]['deploy_log_err']:.3f}"
+                   if "deploy_log_err" in fh[rep][h] else "")
+                for h in ("ridge", "trees", "knn") if h in fh[rep]
+            )
+            print(f"  {rep:<12} {cells}")
     ok = bool(node1.get("pass")) and bool(node2.get("pass"))
-    print("先导通过，可以进入完整实验。" if ok else "先导未通过，不要启动隐藏集和程序进化。")
+    print("先导通过，可以进入公开集进化预检（run_evolve_pilot.sh）。"
+          if ok else "先导未通过，不要启动程序进化和隐藏集。")
     return 0 if ok else 2
 
 

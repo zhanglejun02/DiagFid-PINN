@@ -8,7 +8,7 @@ import logging
 import sys
 
 ALL_STAGES = ("plan", "warmup", "menu", "score", "features", "evolve", "evaluate", "report")
-STAGES = (*ALL_STAGES, "pilot", "calibrate", "all")
+STAGES = (*ALL_STAGES, "pilot", "evolve-pilot", "calibrate", "all")
 
 
 def parse_overrides(items: list[str]) -> dict:
@@ -38,6 +38,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--arms", nargs="*", default=None, help="evolve: phys and/or plain")
     ap.add_argument("--proposers", nargs="*", default=None, help="evolve: llm and/or mutation")
     ap.add_argument("--orders", nargs="*", default=None, help="evolve: development orders")
+    ap.add_argument("--pilot-stages", type=int, default=None,
+                    help="evolve-pilot: number of public stages to run (default from config)")
+    ap.add_argument("--require-llm", action="store_true",
+                    help="fail instead of skipping when an LLM proposer is not configured")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                     help="override a config entry, e.g. --set train.schedule=[] (YAML value)")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -72,7 +76,8 @@ def main(argv: list[str] | None = None) -> int:
         elif st == "features":
             P.stage_features(cfg, store, args.shard, splits)
         elif st == "evolve":
-            P.stage_evolve(cfg, store, args.arms, args.proposers, args.orders)
+            P.stage_evolve(cfg, store, args.arms, args.proposers, args.orders,
+                           require_llm=args.require_llm)
         elif st == "evaluate":
             from diagfid.experiments.evaluation import run_evaluation
 
@@ -90,6 +95,12 @@ def main(argv: list[str] | None = None) -> int:
 
             pilot = P.stage_pilot(cfg, store, args.shard)
             print(write_pilot(pilot, cfg))
+        elif st == "evolve-pilot":
+            from diagfid.analysis.report import write_evolve_pilot
+
+            ep = P.stage_evolve_pilot(cfg, store, args.pilot_stages,
+                                      require_llm=args.require_llm, shard_spec=args.shard)
+            print(write_evolve_pilot(ep, cfg))
         elif st == "calibrate":
             print(json.dumps(P.stage_calibrate(cfg, store), indent=1))
     return 0

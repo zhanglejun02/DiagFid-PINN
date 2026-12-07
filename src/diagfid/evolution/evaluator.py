@@ -13,7 +13,7 @@ from diagfid.diagnostics.fields import FieldCache
 from diagfid.diagnostics.interpreter import CostModel, Interpreter
 from diagfid.diagnostics.quadrature import CellGrid
 from diagfid.heads.evaluation import grouped_cv
-from diagfid.heads.models import RidgeHead, make_head
+from diagfid.heads.models import make_head
 
 
 @dataclass
@@ -107,18 +107,14 @@ def program_fitness(evaluator: ProgramEvaluator, program: Program, cases: Sequen
     L = loss_matrix(cases)
     groups = np.array([c.config_id for c in cases])
     fams = np.array([c.family for c in cases])
-
-    def make():
-        return make_head(head, **(head_kw or {})) if head != "ridge" else RidgeHead(**(head_kw
-                                                                                        or {}))
-
-    res = grouped_cv(make, X, L, groups, fams, n_splits)
+    res = grouped_cv(lambda: make_head(head, **(head_kw or {})), X, L, groups, fams, n_splits)
     by_cfg = {g: float(res.regret[groups == g].mean()) for g in np.unique(groups)}
     return Fitness(float(np.mean(list(by_cfg.values()))), by_cfg, float(cost.mean()), len(ids))
 
 
 def transfer_regret(evaluator: ProgramEvaluator, program: Program, train: Sequence[Case],
-                    test: Sequence[Case], base_keys: list[str], head: str = "ridge") -> dict:
+                    test: Sequence[Case], base_keys: list[str], head: str = "ridge",
+                    head_kw: dict | None = None) -> dict:
     """Fit the head on ``train`` and report per-configuration regret on ``test``."""
     from diagfid.heads.evaluation import fit_and_evaluate
 
@@ -128,7 +124,7 @@ def transfer_regret(evaluator: ProgramEvaluator, program: Program, train: Sequen
 
     Xtr, _ = feats(train)
     Xte, cost = feats(test)
-    res = fit_and_evaluate(lambda: make_head(head), Xtr, loss_matrix(train),
+    res = fit_and_evaluate(lambda: make_head(head, **(head_kw or {})), Xtr, loss_matrix(train),
                            [c.config_id for c in train], [c.family for c in train], Xte,
                            loss_matrix(test), [c.family for c in test])
     groups = np.array([c.config_id for c in test])
