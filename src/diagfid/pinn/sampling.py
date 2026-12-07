@@ -14,11 +14,14 @@ ResidualFn = Callable[[torch.Tensor], torch.Tensor]
 class Sampler:
     scheme = "uniform"
 
-    def __init__(self, problem: PDEProblem, n: int, cfg: dict, gen, dtype, device):
+    def __init__(self, problem: PDEProblem, n: int, cfg: dict, gen, dtype, device, X=None):
         self.problem, self.n, self.gen = problem, int(n), gen
         self.dtype, self.device = dtype, device
         self.every = int(cfg.get("every", cfg.get("resample_every", 0)))
-        self.X = problem.sample_interior(self.n, gen, dtype, device)
+        if X is None:
+            self.X = problem.sample_interior(self.n, gen, dtype, device)
+        else:
+            self.X = X.to(dtype=dtype, device=device)
 
     def residual_points(self, step: int) -> int:
         """Residual evaluations ``update`` will spend at this step, without touching the points."""
@@ -70,8 +73,8 @@ class RADSampler(Sampler):
 
     scheme = "rad"
 
-    def __init__(self, problem, n, cfg, gen, dtype, device):
-        super().__init__(problem, n, cfg, gen, dtype, device)
+    def __init__(self, problem, n, cfg, gen, dtype, device, X=None):
+        super().__init__(problem, n, cfg, gen, dtype, device, X=X)
         self.k, self.c = float(cfg.get("k", 1.0)), float(cfg.get("c", 1.0))
         self.pool = int(cfg.get("pool_factor", 4))
 
@@ -96,7 +99,4 @@ SAMPLERS = {c.scheme: c for c in (Sampler, FixedSampler, R3Sampler, RADSampler)}
 
 
 def build_sampler(problem, n, cfg, gen, dtype, device, X=None) -> Sampler:
-    s = SAMPLERS[cfg.get("scheme", "uniform")](problem, n, cfg, gen, dtype, device)
-    if X is not None:
-        s.X = X.to(dtype=dtype, device=device)
-    return s
+    return SAMPLERS[cfg.get("scheme", "uniform")](problem, n, cfg, gen, dtype, device, X=X)

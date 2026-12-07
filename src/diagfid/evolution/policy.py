@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from diagfid import ACTIONS
-from diagfid.heads.models import Head, Preprocessor
+from diagfid.heads.models import Head, Preprocessor, deltas
 
 
 @dataclass
@@ -61,8 +61,10 @@ class DecisionListLearner(Head):
         Z = pre.transform(X)
         legal = ~np.isnan(L)
         Lf = np.where(legal, L, np.inf)
-        cnt = legal.sum(0)
-        mean = np.where(cnt > 0, np.where(legal, L, 0.0).sum(0) / np.maximum(cnt, 1), np.inf)
+        D = deltas(L)
+        ok = ~np.isnan(D)
+        cnt = ok.sum(0)
+        mean = np.where(cnt > 0, np.where(ok, D, 0.0).sum(0) / np.maximum(cnt, 1), np.inf)
         dl = DecisionList(default=int(np.argmin(mean)))
         dl.pre = pre
         best = float(np.mean(_regret(Lf, dl._act(Z, legal))))

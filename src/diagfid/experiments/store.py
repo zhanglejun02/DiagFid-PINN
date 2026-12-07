@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -30,12 +30,13 @@ class Store:
         return self.path("warmup", f"{case_id}.pt")
 
     def save_snapshot(self, case_id: str, snap: dict) -> None:
-        tmp = self.snapshot_path(case_id).with_suffix(".tmp")
+        dst = self.snapshot_path(case_id)
+        tmp = dst.with_suffix(f".{os.getpid()}.tmp")
         torch.save(snap, tmp)
-        tmp.replace(self.snapshot_path(case_id))
+        tmp.replace(dst)
 
     def load_snapshot(self, case_id: str) -> dict:
-        return torch.load(self.snapshot_path(case_id), weights_only=False)
+        return torch.load(self.snapshot_path(case_id), map_location="cpu", weights_only=False)
 
     def warmup_info(self, case_id: str) -> dict:
         return load_json(self.path("warmup", f"{case_id}.json"))
@@ -57,7 +58,7 @@ class Store:
         preds = np.ascontiguousarray(preds)
         if preds.dtype not in (np.float32, np.float64):
             preds = np.ascontiguousarray(preds, dtype=np.float64)
-        tmp = npz.with_suffix(".tmp.npz")
+        tmp = npz.with_suffix(f".{os.getpid()}.tmp.npz")
         np.savez_compressed(tmp, preds=preds)
         tmp.replace(npz)
         save_json(meta, jp)
@@ -90,4 +91,4 @@ class Store:
         self.path(rel).write_text(text)
 
     def dump_config(self, cfg: dict) -> None:
-        self.path("config.json").write_text(json.dumps(cfg, indent=1))
+        save_json(cfg, self.path("config.json"))

@@ -50,12 +50,14 @@ def probe_features(trainer: Trainer, n: int) -> dict[str, float]:
     X = pb.sample_interior(n, gen, trainer.dtype, trainer.device)
     r, v = pb.residual_and_value(trainer.model, X, create_graph=False)
     r2 = (r**2).detach()
+    tiny = torch.finfo(r2.dtype).tiny
     rms_r = float(r2.mean().sqrt())
     rms_v = float((v**2).mean().sqrt())
     feats = {"log_res_rel": _log10(rms_r / max(rms_v, 1e-30))}
     top = torch.sort(r2, descending=True).values
-    feats["res_top10"] = float(top[: max(1, n // 10)].sum() / r2.sum().clamp(min=1e-300))
-    feats["res_kurt"] = _log10(float((r2**2).mean() / r2.mean().clamp(min=1e-300) ** 2))
+    feats["res_top10"] = float(top[: max(1, n // 10)].sum() / r2.sum().clamp(min=tiny))
+    r2_mean = r2.mean().clamp(min=tiny)
+    feats["res_kurt"] = _log10(float((r2 / r2_mean).square().mean()))
     ti = pb.domain.time_index
     if ti is not None:
         tau = pb.domain.to_unit(X)[:, ti]
@@ -74,12 +76,13 @@ def gradient_features(trainer: Trainer) -> dict[str, float]:
         vecs[grp] = vecs[grp] + g["vec"] if grp in vecs else g["vec"]
     feats: dict[str, float] = {}
     gres = vecs["res"]
+    tiny = torch.finfo(gres.dtype).tiny
     for g in ("bc", "ic"):
         if g in vecs:
             feats[f"log_grad_ratio_{g}"] = _log10(float(vecs[g].norm() / gres.norm().clamp(
-                min=1e-300)))
+                min=tiny)))
             feats[f"grad_cos_{g}"] = float(torch.dot(vecs[g], gres) / (
-                vecs[g].norm() * gres.norm()).clamp(min=1e-300))
+                vecs[g].norm() * gres.norm()).clamp(min=tiny))
         else:
             feats[f"log_grad_ratio_{g}"] = float("nan")
             feats[f"grad_cos_{g}"] = float("nan")

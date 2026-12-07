@@ -197,3 +197,39 @@ def test_scheduled_switch_is_keyed_to_consumed_cost():
         short.train(consumed)
         assert abs((short.cu - snap["cu"]) - consumed) < 1e-9
         assert torch.equal(params, _params(short))
+
+
+def test_snapshot_restore_preserves_float64_and_rng_under_soap_and_resampling():
+    prev = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float32)
+    try:
+        cfg = {
+            **TINY,
+            "dtype": "float64",
+            "model": {"arch": "modified_mlp", "width": 16, "depth": 2,
+                      "fourier": {"n_features": 4, "sigma": 1.0}},
+            "optimizer": {"name": "soap", "lr": 3e-3},
+            "weighting": {"scheme": "relobralo"},
+            "sampler": {"scheme": "uniform", "every": 3},
+            "resample_bc_every": 3,
+        }
+        problem = make_problem("burgers1d", ALL["burgers1d"])
+        tr = Trainer(problem, cfg, seed=5)
+        assert next(tr.model.parameters()).dtype == torch.float64
+        tr.train(6)
+        snap = tr.snapshot()
+        tr2 = Trainer.from_snapshot(problem, snap)
+        assert torch.equal(_params(tr), _params(tr2))
+        assert torch.equal(tr.gen.get_state(), tr2.gen.get_state())
+        tr.train(6)
+        tr2.train(6)
+        assert torch.equal(_params(tr), _params(tr2))
+
+        # Common random numbers: SAMPLE must not consume generator draws during setup.
+        a = Trainer.from_snapshot(problem, snap)
+        b = Trainer.from_snapshot(problem, snap)
+        apply_action(a, "KEEP", continuation_seed=99)
+        apply_action(b, "SAMPLE", continuation_seed=99)
+        assert torch.equal(a.gen.get_state(), b.gen.get_state())
+    finally:
+        torch.set_default_dtype(prev)

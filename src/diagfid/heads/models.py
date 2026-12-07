@@ -28,9 +28,11 @@ class Preprocessor:
 
     def fit(self, X: np.ndarray) -> Preprocessor:
         X = np.asarray(X, float)
-        nan = np.isnan(X)
-        self.med = np.where(nan.all(0), 0.0, np.nanmedian(np.where(nan.all(0), 0.0, X), axis=0))
-        self.ind = np.where(nan.any(0) & ~nan.all(0))[0]
+        bad = ~np.isfinite(X)
+        clean = np.where(bad, np.nan, X)
+        all_bad = bad.all(0)
+        self.med = np.where(all_bad, 0.0, np.nanmedian(np.where(all_bad, 0.0, clean), axis=0))
+        self.ind = np.where(bad.any(0) & ~all_bad)[0]
         Z = self._impute(X)
         self.mu, self.sd = Z.mean(0), Z.std(0)
         self.keep = self.sd > 1e-12
@@ -38,9 +40,9 @@ class Preprocessor:
 
     def _impute(self, X):
         X = np.asarray(X, float)
-        nan = np.isnan(X)
-        Z = np.where(nan, self.med, X)
-        return np.hstack([Z, nan[:, self.ind].astype(float)])
+        bad = ~np.isfinite(X)
+        Z = np.where(bad, self.med, X)
+        return np.hstack([Z, bad[:, self.ind].astype(float)])
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         Z = self._impute(X)

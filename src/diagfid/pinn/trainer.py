@@ -36,6 +36,18 @@ from diagfid.utils.seeding import derive_seed, torch_generator
 class BudgetShortfall(Exception):
     """Raised before a loss or gradient evaluation the remaining CU cannot pay for."""
 
+
+def _to_cpu(obj):
+    if torch.is_tensor(obj):
+        return obj.detach().cpu().clone()
+    if isinstance(obj, dict):
+        return {k: _to_cpu(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_to_cpu(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_to_cpu(v) for v in obj)
+    return copy.deepcopy(obj)
+
 DEFAULT_TRAIN_CFG: dict = {
     "dtype": "float64",
     "device": "cpu",
@@ -66,7 +78,8 @@ class Trainer:
         self.dtype = getattr(torch, self.cfg["dtype"])
         self.device = self.cfg["device"]
         self.gen = torch_generator(derive_seed(seed, "train"))
-        self.model = build_model(problem.domain, self.cfg["model"], derive_seed(seed, "init"))
+        self.model = build_model(problem.domain, self.cfg["model"], derive_seed(seed, "init"),
+                                 dtype=self.dtype)
         self.model.to(dtype=self.dtype, device=self.device)
         self.flops_base = self.model.flops()
         self.opt_cfg = dict(self.cfg["optimizer"])
@@ -363,7 +376,7 @@ class Trainer:
                             for k, v in self.model.state_dict().items()},
             "opt_cfg": dict(self.opt_cfg),
             "opt_start_step": self.opt_start_step,
-            "optimizer_state": copy.deepcopy(self.optimizer.state_dict()),
+            "optimizer_state": _to_cpu(self.optimizer.state_dict()),
             "w_cfg": dict(self.w_cfg),
             "weighting_state": copy.deepcopy(self.weighting.state_dict()),
             "s_cfg": dict(self.s_cfg),
@@ -401,9 +414,9 @@ class Trainer:
         tr.gen = torch.Generator()
         tr.gen.set_state(snap["gen_state"])
         tr.model = build_model(problem.domain, cfg["model"], derive_seed(tr.seed, "init"),
-                               snap["branch_specs"])
-        tr.model.load_state_dict(snap["model_state"])
+                               snap["branch_specs"], dtype=tr.dtype)
         tr.model.to(dtype=tr.dtype, device=tr.device)
+        tr.model.load_state_dict(snap["model_state"])
         tr.flops_base = snap["flops_base"]
         tr.opt_cfg, tr.opt_start_step = dict(snap["opt_cfg"]), snap["opt_start_step"]
         tr.optimizer = build_optimizer(tr._param_groups(), tr.opt_cfg)

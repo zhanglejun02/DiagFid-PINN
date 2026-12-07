@@ -35,10 +35,13 @@ def sign_flip_pvalue(d, n_perm: int = 20000, seed: int = 0) -> float:
 
 
 def holm(pvalues: dict[str, float]) -> dict[str, float]:
-    items = sorted(pvalues.items(), key=lambda kv: kv[1])
+    items = sorted(pvalues.items(), key=lambda kv: (not np.isfinite(kv[1]), kv[1]))
     m = len(items)
     out, running = {}, 0.0
     for i, (k, p) in enumerate(items):
+        if not np.isfinite(p):
+            out[k] = float("nan")
+            continue
         running = max(running, min(1.0, (m - i) * p))
         out[k] = running
     return out
@@ -49,9 +52,12 @@ def paired_effect(a, b, groups, n_boot: int = 10000) -> dict:
     keys, ma = per_config(a, groups)
     _, mb = per_config(b, groups)
     d = ma - mb
-    lo, hi = bootstrap_ci(d, n_boot)
-    return {"mean": float(np.nanmean(d)), "ci": [lo, hi], "p": sign_flip_pvalue(d),
-            "n_configs": int(np.isfinite(d).sum()), "win_rate": float(np.mean(d < 0))}
+    finite = d[np.isfinite(d)]
+    lo, hi = bootstrap_ci(finite, n_boot)
+    return {"mean": float(np.mean(finite)) if len(finite) else float("nan"),
+            "ci": [lo, hi], "p": sign_flip_pvalue(finite),
+            "n_configs": int(len(finite)),
+            "win_rate": float(np.mean(finite < 0)) if len(finite) else float("nan")}
 
 
 def interaction_2x2(fixed_plain, fixed_phys, evo_plain, evo_phys, groups, n_boot=10000) -> dict:

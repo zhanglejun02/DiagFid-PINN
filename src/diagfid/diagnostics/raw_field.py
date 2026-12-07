@@ -37,8 +37,9 @@ def raw_field_features(trainer: Trainer, n: int = 16) -> tuple[dict[str, float],
     r, v = pb.residual_and_value(trainer.model, X, create_graph=False)
     r = r.detach().abs().reshape(n, n, rep).mean(-1)
     v = v.detach().reshape(n, n, rep).mean(-1)
-    rr = r / (r**2).mean().sqrt().clamp(min=1e-300)
-    vv = v / (v**2).mean().sqrt().clamp(min=1e-300)
+    tiny = torch.finfo(r.dtype).tiny
+    rr = r / (r**2).mean().sqrt().clamp(min=tiny)
+    vv = v / (v**2).mean().sqrt().clamp(min=tiny)
     feats = {}
     for i in range(n):
         for j in range(n):

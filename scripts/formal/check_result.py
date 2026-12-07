@@ -22,7 +22,8 @@ def _line(name: str, effect: dict | None) -> str:
         return f"{name}: 缺少这项比较"
     mean = effect.get("mean")
     ci = effect.get("ci")
-    return f"{name}: 对数误差差 {mean:.4f}，95% 区间 {ci}"
+    ci_str = f"[{ci[0]:.4f}, {ci[1]:.4f}]" if isinstance(ci, list) and len(ci) == 2 else str(ci)
+    return f"{name}: 对数误差差 {mean:.4f}，95% 区间 {ci_str}"
 
 
 def main(argv: list[str] | None = None) -> int:

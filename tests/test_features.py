@@ -5,10 +5,10 @@ import torch
 from problems import ALL
 from test_trainer_actions import TINY
 
-from diagfid.diagnostics.dsl import validate
+from diagfid.diagnostics.dsl import Measurement, Program, validate
 from diagfid.diagnostics.fields import FieldCache
 from diagfid.diagnostics.fingerprint import fingerprint_features
-from diagfid.diagnostics.interpreter import CostModel, Interpreter
+from diagfid.diagnostics.interpreter import CostModel, Interpreter, static_cost
 from diagfid.diagnostics.library import DUAL_LIMITS, dual_basis, fixed_library
 from diagfid.diagnostics.quadrature import CellGrid
 from diagfid.diagnostics.raw_field import raw_field_features
@@ -58,3 +58,38 @@ def prog_limits():
     from diagfid.diagnostics.dsl import Limits
 
     return Limits()
+
+
+def test_static_cost_bounds_actual_cost_with_peak_expressions():
+    cm = CostModel(batch_points=1024, residual_cost_ratio=0.5, initial_cost_ratio=0.25)
+    pb_p = make_problem("poisson2d", ALL["poisson2d"])
+    g_p = CellGrid(pb_p.domain)
+    p1 = Program("p1", [Measurement("m1", {
+        "op": "add",
+        "args": [{"op": "mode", "dim": "x", "k": 1},
+                 {"op": "bump", "c": "peak", "w": 0.1}],
+    }, "phys", 3)])
+    validate(p1)
+    r1 = Interpreter(FieldCache(pb_p, lambda X: X[:, 0], g_p), cm).run(p1)
+    assert static_cost(p1, g_p, cm) >= r1.cost_cu - 1e-12
+
+    pb_h = make_problem("heat2d", ALL["heat2d"])
+    g_h = CellGrid(pb_h.domain)
+    p2 = Program("p2", [Measurement("m1", {"op": "bump", "c": "peak", "w": {"x": 0.16}},
+                                    "phys", 3)])
+    validate(p2)
+    r2 = Interpreter(FieldCache(pb_h, lambda X: X[:, 0], g_h), cm).run(p2)
+    assert static_cost(p2, g_h, cm) >= r2.cost_cu - 1e-12
+
+
+def test_float32_zero_field_features_do_not_underflow_to_nan():
+    pb = make_problem("heat2d", ALL["heat2d"])
+    tr = Trainer(pb, {**TINY, "dtype": "float32"}, 0)
+    tr.train(4)
+    with torch.no_grad():
+        for p in tr.model.parameters():
+            p.zero_()
+    std, _ = standard_features(tr, probe_n=64)
+    raw, _ = raw_field_features(tr, n=4)
+    assert math.isfinite(std["res_top10"]) and math.isfinite(std["res_kurt"])
+    assert all(math.isfinite(v) for v in raw.values())

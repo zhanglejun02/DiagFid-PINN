@@ -75,6 +75,9 @@ def promotion_decision(rule: PromotionRule, inc: dict[str, float], cand: dict[st
                        inc_prog: Program, cand_prog: Program, inc_cost: float, cand_cost: float,
                        dev_diff: float | None = None) -> tuple[bool, dict]:
     keys = sorted(set(inc) & set(cand))
+    if not keys:
+        return False, {"mean_diff": float("nan"), "p_improve": 0.0, "n_configs": 0,
+                       "reason": "no promotion configurations"}
     diff = np.array([cand[k] - inc[k] for k in keys])
     rng = np.random.default_rng(rule.seed)
     mean = float(diff.mean()) if len(diff) else 0.0

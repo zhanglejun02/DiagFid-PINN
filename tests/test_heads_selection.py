@@ -77,3 +77,28 @@ def test_pareto_population_and_promotion():
     tied = {k: v + (0.004 if i % 2 else -0.004) for i, (k, v) in enumerate(inc.items())}
     assert promotion_decision(rule, inc, tied, p, q, 2.0, 1.0)[0]
     assert not promotion_decision(rule, inc, tied, q, p, 1.0, 2.0)[0]
+    assert not promotion_decision(rule, {}, {}, p, q, 2.0, 1.0)[0]
+
+
+def test_decision_list_default_uses_deltas_and_preprocessor_handles_inf():
+    # Steady-state rows have huge negative raw L (-3.0) and illegal CAUSAL (nan);
+    # time-dependent rows have raw L around 0.0 where CAUSAL beats KEEP by -0.4.
+    # Averaging raw L instead of deltas(L) wrongly penalises CAUSAL.
+    X = np.zeros((6, 2))
+    L = np.array([
+        [-3.0, -2.9, -2.9, -2.9, np.nan, -2.9],
+        [-3.0, -2.9, -2.9, -2.9, np.nan, -2.9],
+        [0.0, 0.2, 0.2, 0.2, -0.4, 0.2],
+        [0.0, 0.2, 0.2, 0.2, -0.4, 0.2],
+        [0.0, 0.2, 0.2, 0.2, -0.4, 0.2],
+        [0.0, 0.2, 0.2, 0.2, -0.4, 0.2],
+    ])
+    dl = DecisionListLearner(max_rules=0).fit(X, L, np.arange(6))
+    assert dl.policy.default == ACTIONS.index("CAUSAL")
+
+    X_inf, L_syn, g_syn, f_syn = synthetic(n_cfg=10, seeds=2)
+    X_inf[0, 0] = np.inf
+    X_inf[1, 1] = -np.inf
+    for head in (RidgeHead, TreeHead, KNNHead):
+        res = grouped_cv(head, X_inf, L_syn, g_syn, f_syn)
+        assert np.all(np.isfinite(res.regret))

@@ -41,6 +41,8 @@ def grouped_cv(make: callable, X: np.ndarray, L: np.ndarray, groups, families=No
     legal = ~np.isnan(L)
     k = min(n_splits, len(np.unique(groups)))
     choice = np.zeros(len(L), dtype=int)
+    if k < 2:
+        return CVResult(regrets(L, choice), choice)
     for tr, te in GroupKFold(k).split(X, groups=groups):
         h: Head = make().fit(X[tr], L[tr], groups[tr], families[tr])
         choice[te] = h.choose(X[te], legal[te], families[te])

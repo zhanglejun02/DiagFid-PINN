@@ -98,7 +98,7 @@ def compile_expr(
             w = widths[d]
             lo, hi = max(0.0, c - w), min(1.0, c + w)
             if hi <= lo:
-                return (lambda xi: torch.zeros(xi.shape[0], dtype=xi.dtype)), None
+                return (lambda xi: torch.zeros(xi.shape[0], dtype=xi.dtype, device=xi.device)), None
             box[d] = (lo, hi)
         items = [(d, centers[d], widths[d]) for d in centers]
 

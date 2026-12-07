@@ -22,7 +22,6 @@ from diagfid.diagnostics.fields import FieldCache
 from diagfid.diagnostics.quadrature import CellGrid
 from diagfid.diagnostics.testfns import (
     compile_expr,
-    peak_width,
     resolution_needs,
     test_function,
     uses_peak,
@@ -177,30 +176,27 @@ def compute_features(program: Program, results: dict[str, MeasurementResult]) ->
 
 
 def static_cost(program: Program, grid: CellGrid, cost_model: CostModel, scan_level: int = 1):
-    """Upper bound on the CU a program can spend (all branches taken, worst-case peak boxes)."""
-    domain = grid.domain
-    keys = {(c, scan_level) for c in grid.all_cells()}
-    init_keys: set = set()
-    extra_res, extra_init = 0, 0
-    n_sp = len(domain.spatial_indices)
-    for m in program.measurements:
-        level = grid.effective_level(m.level, *resolution_needs(m.test))
-        if level is None:
-            continue
-        if uses_peak(m.test):
-            w = peak_width(m.test)
-            extra_res += grid.max_cells_for_width(w) * grid.points_per_cell(level)
-            if domain.time_index is not None:
-                per_dim = min(grid.C, math.ceil(2 * w * grid.C) + 1)
-                extra_init += per_dim**n_sp * grid.points_per_initial_cell(level)
-            continue
-        _, box = compile_expr(m.test, domain)
-        if box is None:
-            continue
-        for c in grid.cells_for_box(box):
-            keys.add((c, level))
-            if grid.touches_initial_face(c):
-                init_keys.add((grid.spatial_part(c), level))
-    rp = sum(grid.points_per_cell(level) for _, level in keys) + extra_res
-    ip = sum(grid.points_per_initial_cell(level) for _, level in init_keys) + extra_init
-    return cost_model.to_cu(rp, ip)
+    """Upper bound on the CU a program can spend (all branches taken, worst-case peak cell)."""
+    all_cells = grid.all_cells()
+    base_keys = {(c, scan_level) for c in all_cells}
+    peaks = ([grid.cell_center_unit(c) for c in all_cells]
+             if any(uses_peak(m.test) for m in program.measurements) else [None])
+    worst_cu = 0.0
+    for peak_unit in peaks:
+        keys = set(base_keys)
+        init_keys: set = set()
+        for m in program.measurements:
+            level = grid.effective_level(m.level, *resolution_needs(m.test))
+            if level is None:
+                continue
+            _, box = compile_expr(m.test, grid.domain, peak_unit=peak_unit)
+            if box is None:
+                continue
+            for c in grid.cells_for_box(box):
+                keys.add((c, level))
+                if m.proj != "plain" and grid.touches_initial_face(c):
+                    init_keys.add((grid.spatial_part(c), level))
+        rp = sum(grid.points_per_cell(level) for _, level in keys)
+        ip = sum(grid.points_per_initial_cell(level) for _, level in init_keys)
+        worst_cu = max(worst_cu, cost_model.to_cu(rp, ip))
+    return worst_cu
