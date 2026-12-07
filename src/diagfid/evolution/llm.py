@@ -56,7 +56,7 @@ class LLMClient:
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"})
         with urllib.request.urlopen(http, timeout=self.timeout) as resp:
             out = json.loads(resp.read())
-        text = out["choices"][0]["message"]["content"]
+        text = out["choices"][0]["message"].get("content") or ""
         rec = {"key": key, "model": self.model, "request": req, "response": text,
                "usage": out.get("usage", {}), "seconds": time.time() - t0}
         self._cache[key] = rec
@@ -71,11 +71,20 @@ class LLMClient:
 
 def extract_json(text: str):
     """Parse the first JSON object or array in a model reply (fenced or bare)."""
-    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
-    blob = m.group(1) if m else text
-    start = min([i for i in (blob.find("{"), blob.find("[")) if i >= 0], default=-1)
-    if start < 0:
+    if not isinstance(text, str):
         raise ValueError("no JSON found in reply")
+    blocks = re.findall(r"```(?:json)?\s*(.*?)```", text, re.S)
     dec = json.JSONDecoder()
-    obj, _ = dec.raw_decode(blob[start:])
-    return obj
+    last_err: Exception | None = None
+    for blob in (blocks or [text]):
+        start = min([i for i in (blob.find("{"), blob.find("[")) if i >= 0], default=-1)
+        if start < 0:
+            continue
+        try:
+            obj, _ = dec.raw_decode(blob[start:])
+            return obj
+        except json.JSONDecodeError as err:
+            last_err = err
+    if last_err is not None:
+        raise last_err
+    raise ValueError("no JSON found in reply")

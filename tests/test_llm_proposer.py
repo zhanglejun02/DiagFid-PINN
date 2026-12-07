@@ -81,3 +81,35 @@ def test_llm_proposer_validates_retries_and_caches(stub_url, tmp_path, monkeypat
     _, again = _propose(replay)
     assert [p.to_dict() for p, _ in again] == [p.to_dict() for p, _ in out]
     assert len(Stub.requests) == 2 and all(x["cached"] for x in replay.log)
+
+
+def test_llm_proposer_rejects_malformed_candidates_without_crashing(monkeypatch):
+    replies = iter([
+        # Round 1: a mix of malformed shapes/types that real LLMs emit
+        json.dumps({
+            "candidates": [
+                "not-an-object",
+                {"rationale": None, "program": {"name": "missing_c", "measurements": [
+                    {"id": "m1", "test": {"op": "twin", "w": 0.2}, "proj": "phys", "level": 1}]}},
+                {"rationale": "empty peak width", "program": {
+                    "name": "bad_peak", "features": None, "branches": None,
+                    "measurements": [{"id": "m1", "test": {"op": "bump", "c": "peak", "w": {}},
+                                      "proj": "phys", "level": 1}]}},
+                {"rationale": "non-numeric gt", "program": {
+                    "name": "bad_branch", "measurements": [
+                        {"id": "m1", "test": {"op": "const"}, "proj": "phys", "level": 1},
+                        {"id": "m2", "test": {"op": "const"}, "proj": "phys", "level": 1}],
+                    "branches": [{"feature": "m1.logabs", "gt": "high", "then": ["m2"]}]}},
+            ]
+        }),
+        # Round 2: single unwrapped program object (no "candidates" wrapper)
+        "Reasoning ```text\nnote\n```\n```json\n" + json.dumps(_program("recovered", 4)) + "\n```",
+    ])
+    client = LLMClient(model="stub")
+    monkeypatch.setattr(client, "complete", lambda msgs, seed=0: next(replies))
+    prop = LLMProposer(Limits(), client, cost_cap=10.0, seed=1)
+    population = [Scored(fixed_library("phys"), regret=0.2, cost=1.0)]
+    out = prop.propose(population, {"high_regret_cases": []}, k=1, stage=1)
+    assert len(out) == 1
+    assert out[0][0].measurements[0].test["k"] == 4
+    assert len(prop.rejected) == 4

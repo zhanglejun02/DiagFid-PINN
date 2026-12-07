@@ -21,7 +21,7 @@ plan → warmup → menu → score → features → evolve → evaluate → repo
 | `report` | 汇总统计（主终点、配对比较、二乘二交互作用）并画图 | `evaluation/summary.json`、`report/` |
 | `calibrate` | 在当前硬件上测量每 CU 秒数和诊断残差点的相对成本 | `calibration.json` |
 
-每个阶段都可续跑：已完成的项目由输出文件识别并跳过。`warmup`、`menu`、`features` 支持 `--shard i/n`，可以在多张 GPU 或多台机器上并行。
+每个阶段都可续跑：已完成的项目由输出文件识别并跳过。`warmup`、`menu`、`features` 支持 `--shard i/n`，可以在多张 GPU 或多台机器上并行；`warmup`、`menu`、`score`、`features` 另支持 `--splits dev ...` 仅运行指定集合（如开发集先导）。
 
 信息边界（提案 §7.3）：在线组件（`pinn`、`repair`、`diagnostics`、`heads`、`evolution`）不能导入 `diagfid.reference`、`diagfid.experiments` 或任何 `exact_solution`，由 `tests/test_information_boundary.py` 静态检查。
 

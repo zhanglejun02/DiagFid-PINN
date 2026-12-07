@@ -168,6 +168,21 @@ def load_prompt(name: str = "propose_program.md") -> str:
     return resources.files("diagfid.evolution").joinpath("prompts", name).read_text()
 
 
+def _extract_candidates(obj) -> tuple[list, list[str]]:
+    if isinstance(obj, list):
+        return obj, []
+    if isinstance(obj, dict):
+        if "candidates" in obj:
+            cands = obj["candidates"]
+            if isinstance(cands, list):
+                return cands, []
+            return [], ["'candidates' must be a JSON list"]
+        if "program" in obj or "measurements" in obj:
+            return [obj], []
+        return [], ["reply JSON object must contain a 'candidates' list"]
+    return [], ["reply JSON must be an object or list"]
+
+
 class LLMProposer(Proposer):
     name = "llm"
 
@@ -191,20 +206,27 @@ class LLMProposer(Proposer):
         msgs = [{"role": "user", "content": self.prompt(population, context, k)}]
         for attempt in range(1 + self.retries):
             reply = self.client.complete(msgs, seed=self.seed * 1000 + stage * 10 + attempt)
-            errors = []
             try:
                 obj = extract_json(reply)
-                cands = obj.get("candidates", obj) if isinstance(obj, dict) else obj
+                cands, errors = _extract_candidates(obj)
             except (ValueError, json.JSONDecodeError) as e:
                 cands, errors = [], [f"unparseable reply: {e}"]
             for j, c in enumerate(cands):
+                if not isinstance(c, dict):
+                    reason = "candidate must be a JSON object"
+                    self.rejected.append({"origin": "llm", "reason": reason})
+                    errors.append(f"candidate {j}: malformed ({reason})")
+                    continue
                 try:
                     prog = Program.from_dict(c["program"] if "program" in c else c)
-                except (KeyError, TypeError) as e:
+                except (ProgramError, KeyError, TypeError, ValueError) as e:
+                    self.rejected.append({"origin": "llm", "reason": str(e)})
                     errors.append(f"candidate {j}: malformed ({e})")
                     continue
                 prog.name = f"llm_s{stage}_{len(out)}"
-                prog.meta = {"origin": "llm", "rationale": c.get("rationale", "")}
+                rationale = c.get("rationale")
+                prog.meta = {"origin": "llm",
+                             "rationale": "" if rationale is None else str(rationale)}
                 n_rej = len(self.rejected)
                 if self.accept(prog, "llm"):
                     out.append((prog, "llm"))

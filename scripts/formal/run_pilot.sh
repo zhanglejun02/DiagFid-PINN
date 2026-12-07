@@ -7,6 +7,11 @@ if [[ ! -f "$CFG" ]]; then
   echo "缺少 $CFG。先运行 scripts/formal/run_calibrate.sh。" >&2
   exit 1
 fi
+diagfid plan --config "$CFG"
+run_sharded warmup --splits dev
+run_sharded menu --splits dev
+diagfid score --config "$CFG" --splits dev
+run_sharded features --splits dev
 diagfid pilot --config "$CFG"
 PILOT_JSON="$(python -c 'import yaml,sys; print(yaml.safe_load(open(sys.argv[1]))["out_dir"])' "$CFG")/evaluation/pilot.json"
 set +e

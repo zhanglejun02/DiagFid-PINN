@@ -33,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--config", default=None, help="YAML experiment configuration")
     ap.add_argument("--out", default=None, help="override out_dir")
     ap.add_argument("--shard", default=None, help="i/n: process every n-th case starting at i")
+    ap.add_argument("--splits", nargs="*", default=None, choices=("dev", "promotion", "hidden"),
+                    help="restrict warmup, menu, score or features to selected splits")
     ap.add_argument("--arms", nargs="*", default=None, help="evolve: phys and/or plain")
     ap.add_argument("--proposers", nargs="*", default=None, help="evolve: llm and/or mutation")
     ap.add_argument("--orders", nargs="*", default=None, help="evolve: development orders")
@@ -56,18 +58,19 @@ def main(argv: list[str] | None = None) -> int:
     torch.set_default_dtype(getattr(torch, cfg["train"].get("dtype", "float64")))
     store = Store(cfg["out_dir"])
     require_compatible(cfg, store.root)
+    splits = tuple(args.splits) if args.splits else None
     todo = ALL_STAGES if args.stage == "all" else (args.stage,)
     for st in todo:
         if st == "plan":
             P.stage_plan(cfg, store)
         elif st == "warmup":
-            P.stage_warmup(cfg, store, args.shard)
+            P.stage_warmup(cfg, store, args.shard, splits)
         elif st == "menu":
-            P.stage_menu(cfg, store, args.shard)
+            P.stage_menu(cfg, store, args.shard, splits)
         elif st == "score":
-            P.stage_score(cfg, store)
+            P.stage_score(cfg, store, splits)
         elif st == "features":
-            P.stage_features(cfg, store, args.shard)
+            P.stage_features(cfg, store, args.shard, splits)
         elif st == "evolve":
             P.stage_evolve(cfg, store, args.arms, args.proposers, args.orders)
         elif st == "evaluate":
