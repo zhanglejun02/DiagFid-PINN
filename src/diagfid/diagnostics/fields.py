@@ -38,12 +38,34 @@ class FieldCache:
 
     # ----------------------------------------------------------------- interior
     def cell(self, idx: CellIndex, level: int) -> dict[str, torch.Tensor]:
-        key = (tuple(idx), int(level))
-        if key not in self.cells:
-            X, w = self.grid.cell_points(idx, level, self.dtype, self.device)
-            r, v = self._residual(X)
-            self.cells[key] = {"X": X, "w": w, "v": v, "r": r}
-        return self.cells[key]
+        self.ensure_cells([(idx, level)])
+        return self.cells[(tuple(idx), int(level))]
+
+    def ensure_cells(self, pairs) -> None:
+        """Evaluate every missing cell in one residual call per quadrature level.
+
+        A separate autodiff launch per cell spends most of its time entering the graph,
+        not on the network. The stored points and residual values are the same tensors
+        the per-cell path would have produced.
+        """
+        missing: dict[int, list[CellIndex]] = {}
+        for idx, level in pairs:
+            level = int(level)
+            if (tuple(idx), level) not in self.cells:
+                missing.setdefault(level, []).append(tuple(idx))
+        for level, idxs in missing.items():
+            packed = []
+            for idx in idxs:
+                X, w = self.grid.cell_points(idx, level, self.dtype, self.device)
+                packed.append((idx, X, w))
+            r, v = self._residual(torch.cat([item[1] for item in packed]))
+            off = 0
+            for idx, X, w in packed:
+                n = X.shape[0]
+                self.cells[(idx, level)] = {
+                    "X": X, "w": w, "v": v[off:off + n], "r": r[off:off + n],
+                }
+                off += n
 
     def _residual(self, X: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         if self.model is None:
@@ -58,31 +80,49 @@ class FieldCache:
 
     # ------------------------------------------------------------- initial face
     def initial_cell(self, sidx: CellIndex, level: int) -> dict[str, torch.Tensor]:
-        key = (tuple(sidx), int(level))
-        if key not in self.initial:
-            if self.model is None:
-                raise RuntimeError("field cache is read-only and misses an initial cell")
+        self.ensure_initial([sidx], level)
+        return self.initial[(tuple(sidx), int(level))]
+
+    def ensure_initial(self, spatial_indices, level: int) -> None:
+        level = int(level)
+        missing = [tuple(s) for s in spatial_indices if (tuple(s), level) not in self.initial]
+        if not missing:
+            return
+        if self.model is None:
+            raise RuntimeError("field cache is read-only and misses an initial cell")
+        packed = []
+        for sidx in missing:
             X0, w0 = self.grid.initial_points(sidx, level, self.dtype, self.device)
-            pb = self.problem
-            if pb.time_order == 2:
-                d0 = partials(self.model, X0, pb.domain.names, {"u_t"}, create_graph=False)
-                e0 = d0["u"] - pb.initial_value(X0)
-                e1 = d0["u_t"] - pb.initial_velocity(X0)
-                entry = {"X": X0, "w": w0, "e0": e0.detach(), "e1": e1.detach()}
-            else:
-                with torch.no_grad():
-                    v0 = self.model(X0).reshape(-1)
-                entry = {"X": X0, "w": w0, "e0": (v0 - pb.initial_value(X0)).detach()}
-            self.initial[key] = entry
-        return self.initial[key]
+            packed.append((sidx, X0, w0))
+        Xcat = torch.cat([item[1] for item in packed])
+        pb = self.problem
+        if pb.time_order == 2:
+            d0 = partials(self.model, Xcat, pb.domain.names, {"u_t"}, create_graph=False)
+            e0 = (d0["u"] - pb.initial_value(Xcat)).detach()
+            e1 = (d0["u_t"] - pb.initial_velocity(Xcat)).detach()
+        else:
+            with torch.no_grad():
+                v0 = self.model(Xcat).reshape(-1)
+            e0 = (v0 - pb.initial_value(Xcat)).detach()
+            e1 = None
+        off = 0
+        for sidx, X0, w0 in packed:
+            n = X0.shape[0]
+            entry = {"X": X0, "w": w0, "e0": e0[off:off + n]}
+            if e1 is not None:
+                entry["e1"] = e1[off:off + n]
+            self.initial[(sidx, level)] = entry
+            off += n
 
     # ------------------------------------------------------------------- scans
     def scan(self, level: int = 1) -> dict:
         """Global level-1 scan: solution/residual norms and the peak-residual cell."""
         if self._scan is None or self._scan["level"] != level:
+            cells = self.grid.all_cells()
+            self.ensure_cells([(idx, level) for idx in cells])
             energies, v2, r2 = {}, 0.0, 0.0
-            for idx in self.grid.all_cells():
-                c = self.cell(idx, level)
+            for idx in cells:
+                c = self.cells[(tuple(idx), int(level))]
                 e = float((c["w"] * c["r"] ** 2).sum())
                 energies[idx] = e
                 r2 += e
@@ -118,8 +158,10 @@ class FieldCache:
         self._scan = None
 
     def prefill(self, levels: tuple[int, ...]) -> None:
+        cells = self.grid.all_cells()
         for level in levels:
-            for idx in self.grid.all_cells():
-                self.cell(idx, level)
-                if self.grid.touches_initial_face(idx):
-                    self.initial_cell(self.grid.spatial_part(idx), level)
+            self.ensure_cells([(idx, level) for idx in cells])
+            spatial = [self.grid.spatial_part(idx) for idx in cells
+                       if self.grid.touches_initial_face(idx)]
+            if spatial:
+                self.ensure_initial(spatial, level)
