@@ -116,6 +116,7 @@ class Interpreter:
         if box is None or level is None:
             return MeasurementResult(m.id, float("nan"), False, 0)
         cells = g.cells_for_box(box)
+        self.cache.ensure_cells([(c, level) for c in cells])
         data = [self.cache.cell(c, level) for c in cells]
         keys.update((c, level) for c in cells)
         X = torch.cat([d["X"] for d in data])
@@ -138,6 +139,7 @@ class Interpreter:
         num = float((w * z * r).sum())
         if pb.time_dependent:
             init_cells = sorted({g.spatial_part(c) for c in cells if g.touches_initial_face(c)})
+            self.cache.ensure_initial(init_cells, level)
             for s in init_cells:
                 d0 = self.cache.initial_cell(s, level)
                 init_keys.add((s, level))

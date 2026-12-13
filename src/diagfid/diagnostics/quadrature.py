@@ -37,6 +37,7 @@ class CellGrid:
         self.C = cells_per_dim or (8 if low_dim else 4)
         default_nodes = {1: 4, 2: 8, 3: 16} if low_dim else {1: 3, 2: 6, 3: 10}
         self.nodes = {int(k): int(v) for k, v in (nodes or default_nodes).items()}
+        self._points: dict[tuple, tuple[torch.Tensor, torch.Tensor]] = {}
 
     @property
     def levels(self) -> tuple[int, ...]:
@@ -83,16 +84,25 @@ class CellGrid:
     def cell_points(
         self, idx: CellIndex, level: int, dtype=torch.float64, device="cpu"
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        s, w = gauss_legendre_unit(self.nodes[level])
-        h = 1.0 / self.C
-        axes = [(i + s) * h for i in idx]
-        wts = [w * h * L for L in self.domain.lengths]
-        return self._tensor_product(axes, wts, dtype, device)
+        key = ("cell", tuple(idx), int(level), dtype, str(device))
+        hit = self._points.get(key)
+        if hit is None:
+            s, w = gauss_legendre_unit(self.nodes[level])
+            h = 1.0 / self.C
+            axes = [(i + s) * h for i in idx]
+            wts = [w * h * L for L in self.domain.lengths]
+            hit = self._tensor_product(axes, wts, dtype, device)
+            self._points[key] = hit
+        return hit
 
     def initial_points(
         self, sidx: CellIndex, level: int, dtype=torch.float64, device="cpu"
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Quadrature on the initial-time face restricted to the spatial cell ``sidx``."""
+        key = ("init", tuple(sidx), int(level), dtype, str(device))
+        hit = self._points.get(key)
+        if hit is not None:
+            return hit
         s, w = gauss_legendre_unit(self.nodes[level])
         h = 1.0 / self.C
         sp = self.domain.spatial_indices
@@ -104,7 +114,9 @@ class CellGrid:
             else:
                 axes.append(np.zeros(1))
                 wts.append(np.ones(1))
-        return self._tensor_product(axes, wts, dtype, device)
+        hit = self._tensor_product(axes, wts, dtype, device)
+        self._points[key] = hit
+        return hit
 
     def _tensor_product(self, axes, wts, dtype, device):
         mesh = np.meshgrid(*axes, indexing="ij")
