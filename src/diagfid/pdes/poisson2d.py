@@ -56,6 +56,9 @@ class Poisson2D(PDEProblem):
     def dirichlet_value(self, X):
         return manufactured_solution(self.params, X)
 
+    def dirichlet_flux(self, dim):
+        return 1.0
+
     def adjoint(self, zd, v, X):
         return -(zd["u_xx"] + zd["u_yy"])
 
