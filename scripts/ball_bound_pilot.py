@@ -79,6 +79,7 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--n1", type=int, default=16384)
     ap.add_argument("--n2", type=int, default=65536)
+    ap.add_argument("--n2-bd", type=int, default=None)
     ap.add_argument("--m-fixed", type=int, default=32)
     ap.add_argument("--m-learn", type=int, default=16)
     ap.add_argument("--steps", type=int, default=100)
@@ -99,7 +100,8 @@ def main():
         tr = Trainer.from_snapshot(problem, snap, args.device)
         d = c["d"]
         X1, Xb1 = make_samples(problem, args.n1, args.n1, c["seed"] + 11, tr.device, tr.dtype)
-        X2, Xb2 = make_samples(problem, args.n2, args.n2, c["seed"] + 22, tr.device, tr.dtype)
+        n2bd = args.n2_bd if args.n2_bd else args.n2
+        X2, Xb2 = make_samples(problem, args.n2, n2bd, c["seed"] + 22, tr.device, tr.dtype)
         r1 = residual_of(problem, tr.model, X1); r2 = residual_of(problem, tr.model, X2)
         with torch.no_grad():
             e1 = tr.model(Xb1).reshape(-1); e2 = tr.model(Xb2).reshape(-1)
@@ -142,7 +144,7 @@ def main():
                "fixed_E": float(torch.sqrt(Ef2.clamp_min(0))),
                "learned_E": float(torch.sqrt(El2.clamp_min(0))),
                "m_fixed": args.m_fixed, "m_learn": args.m_learn,
-               "n1": args.n1, "n2": args.n2}
+               "n1": args.n1, "n2": args.n2, "n2_bd": n2bd}
         out["fixed_eta"] = out["fixed_E"] / out["true_err_rms"]
         out["learned_eta"] = out["learned_E"] / out["true_err_rms"]
         json.dump(out, open(os.path.join(args.out, name + ".json"), "w"), indent=1)

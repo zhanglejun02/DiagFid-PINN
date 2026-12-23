@@ -78,14 +78,14 @@ def _linear(i: int, o: int, gen: torch.Generator, zero: bool = False,
 
 class MLP(nn.Module):
     def __init__(self, in_dim, width, depth, activation, gen, zero_last=False,
-                 dtype: torch.dtype = torch.float64):
+                 dtype: torch.dtype = torch.float64, out_dim=1):
         super().__init__()
         dims = [in_dim] + [width] * depth
         self.hidden = nn.ModuleList(
             _linear(a, b, gen, dtype=dtype) for a, b in zip(dims[:-1], dims[1:])
         )
         self.act = _act(activation)
-        self.out = _linear(dims[-1], 1, gen, zero=zero_last, dtype=dtype)
+        self.out = _linear(dims[-1], out_dim, gen, zero=zero_last, dtype=dtype)
 
     def forward(self, h):
         for layer in self.hidden:
@@ -100,7 +100,7 @@ class ModifiedMLP(nn.Module):
     """Gated MLP of Wang, Teng & Perdikaris (2021), used by PINNpipe/jaxpi."""
 
     def __init__(self, in_dim, width, depth, activation, gen, zero_last=False,
-                 dtype: torch.dtype = torch.float64):
+                 dtype: torch.dtype = torch.float64, out_dim=1):
         super().__init__()
         self.U = _linear(in_dim, width, gen, dtype=dtype)
         self.V = _linear(in_dim, width, gen, dtype=dtype)
@@ -109,7 +109,7 @@ class ModifiedMLP(nn.Module):
             _linear(a, b, gen, dtype=dtype) for a, b in zip(dims[:-1], dims[1:])
         )
         self.act = _act(activation)
-        self.out = _linear(width, 1, gen, zero=zero_last, dtype=dtype)
+        self.out = _linear(width, out_dim, gen, zero=zero_last, dtype=dtype)
 
     def forward(self, h):
         U, V = self.act(self.U(h)), self.act(self.V(h))
@@ -157,8 +157,9 @@ class PINN(nn.Module):
                    if ff else None)
         body_in = self.ff.out_dim if self.ff else in_dim
         arch = ARCHS[spec.get("arch", "mlp")]
+        self.output_dim = int(spec.get("output_dim", 1))
         self.body = arch(body_in, spec["width"], spec["depth"], spec.get("activation", "tanh"),
-                         gen, dtype=dtype)
+                         gen, dtype=dtype, out_dim=self.output_dim)
         self.branches = nn.ModuleList()
         self.branch_specs: list[dict] = []
 
@@ -169,9 +170,11 @@ class PINN(nn.Module):
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         h = self.input_map(X)
         u = self.body(self.ff(h) if self.ff else h)
-        for b in self.branches:
-            u = u + b(h)
-        return u.squeeze(-1)
+        if self.output_dim == 1:
+            for b in self.branches:
+                u = u + b(h)
+            return u.squeeze(-1)
+        return u
 
     def add_branch(self, spec: dict) -> list[nn.Parameter]:
         seed = self.seed + 1000 * (len(self.branches) + 1)
