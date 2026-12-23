@@ -114,6 +114,15 @@ class PDEProblem(ABC):
     def dirichlet_value(self, X: torch.Tensor) -> torch.Tensor:
         return torch.zeros(X.shape[0], dtype=X.dtype, device=X.device)
 
+    def dirichlet_flux(self, dim: int) -> float:
+        """Flux coefficient of the Dirichlet boundary term for coordinate ``dim``.
+
+        For a spatial operator ``-a u_xx`` (Poisson a=1, heat a=k, wave a=c^2), integrating by
+        parts a test function that vanishes on the boundary leaves ``+a * integral(e * dn z)``.
+        Periodic directions have no Dirichlet boundary and return zero.
+        """
+        return 0.0
+
     @property
     def dirichlet_dims(self) -> tuple[int, ...]:
         return tuple(i for i in self.domain.spatial_indices if not self.domain.periodic[i])

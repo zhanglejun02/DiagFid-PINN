@@ -35,6 +35,9 @@ class Wave1D(PDEProblem):
     def adjoint(self, zd, v, X):
         return zd["u_tt"] - self.params["c"] ** 2 * zd["u_xx"]
 
+    def dirichlet_flux(self, dim):
+        return self.params["c"] ** 2 if dim == 0 else 0.0
+
     def initial_value(self, X):
         x = X[:, 0]
         u = torch.zeros_like(x)

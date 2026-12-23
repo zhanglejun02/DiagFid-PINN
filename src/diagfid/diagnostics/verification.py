@@ -53,10 +53,13 @@ class ManufacturedProblem(PDEProblem):
 
 
 def exact_projection(problem: PDEProblem, measurement: Measurement, v: Fn, err: Fn,
-                     grid: CellGrid, level: int, v_norm: float, peak_unit=None) -> float:
+                     grid: CellGrid, level: int, v_norm: float, peak_unit=None,
+                     certified: bool = False) -> float:
     """<L* z, e> / ||L* z|| / ||v|| computed with the *known* error field (test oracle)."""
     names = problem.domain.names
-    z_fn, box = test_function(measurement.test, problem.domain, peak_unit)
+    z_fn, box = test_function(measurement.test, problem.domain, peak_unit,
+                              spatial_order=1 if certified else 2,
+                              periodic_modes=certified)
     num = den = 0.0
     for idx in grid.cells_for_box(box):
         X, w = grid.cell_points(idx, level)
@@ -68,20 +71,22 @@ def exact_projection(problem: PDEProblem, measurement: Measurement, v: Fn, err: 
 
 
 def identity_errors(problem: PDEProblem, v: Fn, err: Fn, measurements: list[Measurement],
-                    level: int, oracle_level: int | None = None) -> list[dict]:
+                    level: int, oracle_level: int | None = None,
+                    certified: bool = False) -> list[dict]:
     """Compare interpreter estimates (no reference access) with the oracle projection."""
     grid = CellGrid(problem.domain)
     cache = FieldCache(problem, v, grid)
-    interp = Interpreter(cache, CostModel(batch_points=1024))
+    interp = Interpreter(cache, CostModel(batch_points=1024), certified=certified)
     prog = Program("check", [Measurement(m.id, m.test, "phys", level) for m in measurements])
     res = interp.run(prog)
     scan = cache.scan()
     rows = []
     for m in measurements:
         est = res.measurements[m.id].value
-        eff = grid.effective_level(oracle_level or level, *resolution_needs(m.test))
+        eff = grid.effective_level(oracle_level or level,
+                                   *resolution_needs(m.test, problem.domain, certified))
         truth = exact_projection(problem, m, v, err, grid, eff, scan["v_norm"],
-                                 scan["peak_unit"])
+                                 scan["peak_unit"], certified=certified)
         rows.append({"id": m.id, "estimate": est, "truth": truth, "abs_err": abs(est - truth),
                      "rel_err": abs(est - truth) / max(abs(truth), 1e-300)})
     return rows

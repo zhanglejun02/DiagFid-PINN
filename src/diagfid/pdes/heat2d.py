@@ -38,6 +38,9 @@ class Heat2D(PDEProblem):
     def adjoint(self, zd, v, X):
         return -zd["u_t"] - self.params["kx"] * zd["u_xx"] - self.params["ky"] * zd["u_yy"]
 
+    def dirichlet_flux(self, dim):
+        return self.params["kx"] if dim == 0 else self.params["ky"]
+
     def initial_value(self, X):
         x, y = X[:, 0], X[:, 1]
         u = torch.zeros_like(x)

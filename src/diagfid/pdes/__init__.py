@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 from diagfid.pdes.allen_cahn1d import AllenCahn1D
+from diagfid.pdes.ballnd import BallPoisson
 from diagfid.pdes.base import Domain, PDEProblem
 from diagfid.pdes.burgers1d import Burgers1D
+from diagfid.pdes.disk2d import DiskPoisson
 from diagfid.pdes.heat2d import Heat2D
 from diagfid.pdes.poisson2d import Poisson2D
 from diagfid.pdes.wave1d import Wave1D
 
 FAMILIES: dict[str, type[PDEProblem]] = {
-    cls.family: cls for cls in (Poisson2D, Heat2D, Burgers1D, AllenCahn1D, Wave1D)
+    cls.family: cls for cls in (Poisson2D, Heat2D, Burgers1D, AllenCahn1D, Wave1D,
+                                       DiskPoisson, BallPoisson)
 }
 
 
